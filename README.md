@@ -1,5 +1,7 @@
 # Filesystem-PFS3
 
+> **Provider format boundary.** PFS1 and PFS2 disk-type identifiers within Professional File System 3 remain native modes of this single provider; these labels do not mean separate PFS1/PFS2 historical product implementations. Current native classifier recognises both disk types, while the formatter only accepts the PFS1 disk type. Extended-mode restrictions below remain applicable.
+
 ## 1. Purpose and format scope
 
 Amiga Professional File System PFS3, direct-index reader scope. This repository owns the format-specific implementation of `PFS3.so` for InfiltratorOS.
