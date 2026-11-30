@@ -1,5 +1,7 @@
 # PFS3 Linux adapter
 
+> **Historical adapter evidence.** Current InfiltratorOS deployment uses the independent Common V2 `PFS3.so` provider. This adapter is not a production alternative; see the [provider overview](../../../../README.md).
+
 This directory contains the native Linux VFS adapter for the project-owned PFS3
 core.
 
