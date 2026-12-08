@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Qualify PFS3 Common V2-only hosted module
 on:
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
