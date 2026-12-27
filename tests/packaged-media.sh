@@ -9,7 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 sha256sum "$image" > before.sha256
-objcopy --dump-section .infiltrator_boot=reader.so "$module" carrier-copy.so
+cp -- "$module" "reader.so"
 test -s reader.so
 cp --reflink=auto --sparse=always "$image" damaged.img
 python3 - <<'PY'

@@ -22,17 +22,14 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake -S module/firmware -B build/firmware \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DCOMMON_INCLUDE_DIR=$PWD/build/_deps/infiltratr_common-src/include"
-          cmake --build build/firmware --parallel 2
-          firmware=build/firmware/PFS3.so
+          cmake --build build --target pfs3-driver --parallel 2
+          firmware=build/PFS3.so
           test -s "$firmware"
           nm -D --defined-only "$firmware" | grep -F infiltrator_filesystem_api_v2
           ! nm -u "$firmware" | grep .
           ! readelf -dW "$firmware" | grep -F '(NEEDED)'
           ! nm -D "$firmware" | grep -E 'infiltrator_filesystem_.*_v1'
-      - name: Verify same reader is embedded unchanged in installed PFS3.so
+      - name: Verify one unchanged reader in installed PFS3.so
         shell: bash
         run: |
           set -euo pipefail
@@ -44,13 +41,13 @@ jobs:
           DESTDIR="$RUNNER_TEMP/installed" cmake --install build
           module="$RUNNER_TEMP/installed/System/Filesystems/PFS3.so"
           test -s "$module"
-          readelf -SW "$module" | grep -F .infiltrator_boot
-          objcopy --dump-section ".infiltrator_boot=$RUNNER_TEMP/actual.elf" "$module"
-          cmp "$RUNNER_TEMP/actual.elf" build/firmware/PFS3.so
+          bash tests/check-single-driver.sh "$module"
+          cp -- "$module" "$RUNNER_TEMP/actual.elf"
+          cmp "$RUNNER_TEMP/actual.elf" build/PFS3.so
           ! nm -D --defined-only "$module" | grep -E 'infiltrator_filesystem_.*_v1'
           test "$(find "$RUNNER_TEMP/installed" -type f | wc -l)" -eq 2
           ! find "$RUNNER_TEMP/installed" -name '*.ko' | grep .
-          echo PFS3_RELEASE_SO_EMBEDS_IDENTICAL_FREESTANDING_ELF
+          echo PFS3_RELEASE_SO_IS_STANDALONE_ELF
       - name: Validate packaged Common V2 freestanding reader independently
         run: |
           set -euo pipefail

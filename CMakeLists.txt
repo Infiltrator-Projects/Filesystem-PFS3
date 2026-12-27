@@ -32,38 +32,21 @@ target_link_options(pfs3-driver PRIVATE
 target_include_directories(pfs3-driver PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/native/filesystems/pfs3/core"
   "${infiltratr_common_SOURCE_DIR}/include")
-target_link_libraries(pfs3-driver PRIVATE InfiltratrCommon::Common)
-
-
-# The same format-owned C code is compiled as a no-import UEFI reader and
-# embedded in the one installed Common V2 shared object. Validation and OVMF
-# qualification are separate release gates, not assumed by compilation.
-set(PFS3_FIRMWARE_DIR "${CMAKE_CURRENT_BINARY_DIR}/firmware")
-set(PFS3_FIRMWARE_ELF "${PFS3_FIRMWARE_DIR}/PFS3.so")
-add_custom_command(OUTPUT "${PFS3_FIRMWARE_ELF}"
- COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/module/firmware"
-   -B "${PFS3_FIRMWARE_DIR}" -DCMAKE_BUILD_TYPE=Release
-   "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-   "-DCOMMON_INCLUDE_DIR=${infiltratr_common_SOURCE_DIR}/include"
- COMMAND "${CMAKE_COMMAND}" --build "${PFS3_FIRMWARE_DIR}" --parallel 2
- DEPENDS module/firmware/CMakeLists.txt module/firmware/runtime.c
-   module/pfs3_module.c
-   native/filesystems/pfs3/core/pfs3_core.c
-   native/filesystems/pfs3/core/pfs3_reader_v2.c
-   native/filesystems/pfs3/core/pfs3_reader_v2.h
- VERBATIM)
-add_custom_target(pfs3-firmware-elf DEPENDS "${PFS3_FIRMWARE_ELF}")
-if(NOT CMAKE_OBJCOPY)
- find_program(CMAKE_OBJCOPY NAMES objcopy llvm-objcopy REQUIRED)
-endif()
-add_dependencies(pfs3-driver pfs3-firmware-elf)
-set_property(TARGET pfs3-driver APPEND PROPERTY LINK_DEPENDS "${PFS3_FIRMWARE_ELF}")
+# One standalone Common V2 ELF. Boot supplies a read-only host at run time.
+target_sources(pfs3-driver PRIVATE module/standalone.c)
+set_source_files_properties(module/standalone.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+set_target_properties(pfs3-driver PROPERTIES NO_SONAME TRUE)
+target_include_directories(pfs3-driver PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
+target_compile_options(pfs3-driver PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+target_link_options(pfs3-driver PRIVATE
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+  -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
 add_custom_command(TARGET pfs3-driver POST_BUILD
- COMMAND "${CMAKE_OBJCOPY}" --add-section
-   ".infiltrator_boot=${PFS3_FIRMWARE_ELF}"
-   --set-section-flags .infiltrator_boot=readonly
-   "$<TARGET_FILE:pfs3-driver>"
- VERBATIM)
+  COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:pfs3-driver>"
+  VERBATIM)
+
+
 
 
 if(BUILD_TESTING)
