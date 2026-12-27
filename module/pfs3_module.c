@@ -191,7 +191,6 @@ static int read_file(void *volume,const char *path,uint64_t offset,
     PfsSession *session=acquire(volume);
     return session?finish(session,ifs_pfs3_v2_reader_read(&session->host,path,offset,out,length)):IFS_FS_INVALID;
 }
-#ifndef IFS_PFS3_FIRMWARE_BUILD
 /* Classic PFS1 on-media layout as used by PFS3aio 19.2. Reference:
  * original/pfs3aio/format.c and the retained AmiPart format description.
  * The initial profile supports direct indexes, 512-byte filesystem sectors
@@ -385,25 +384,17 @@ static int format_volume(const IfsFsHostRuntimeV2 *h,uint32_t variant,
 #include "offline_transaction.h"
 #include "offline_write.h"
 #include "offline_schedule.h"
-#endif
 static int mount_volume(const IfsFsHostRuntimeV2 *h,void **volume,IfsFsVolumeInfoV2 *info)
 {
-#ifndef IFS_PFS3_FIRMWARE_BUILD
     if(atomic_flag_test_and_set_explicit(&format_gate,memory_order_acquire)) {
         if(volume)*volume=NULL;
         return IFS_FS_BUSY;
     }
-#endif
-#ifdef IFS_PFS3_FIRMWARE_BUILD
-    int rc=mount_volume_impl(h,volume,info);
-#else
     int rc=offline_mount(h,volume,info);
     atomic_flag_clear_explicit(&format_gate,memory_order_release);
-#endif
     return rc;
 }
 
-#ifndef IFS_PFS3_FIRMWARE_BUILD
 static int map_path(void *volume,const char *path,uint64_t first,
                     IfsFsExtentV2 *out,uint32_t capacity,uint32_t *written)
 {
@@ -442,18 +433,13 @@ static const IfsFsDefragOpsV2 defrag_ops={
     .recover=pfs_recover,
     .map=map_path
 };
-#endif
 static const IfsFsCoreOpsV2 core={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsCoreOpsV2),
              IFS_FS_GROUP_CORE,0u,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|
              IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ
-#ifndef IFS_PFS3_FIRMWARE_BUILD
              |IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE
-#endif
     },
-#ifndef IFS_PFS3_FIRMWARE_BUILD
     .create=pfs_new,.write=pfs_write_range,
-#endif
     .probe=probe,.mount=mount_volume,.unmount=unmount_volume,
     .stat=stat_path,.directory_entry=list_path,.read=read_file
 };
@@ -492,7 +478,6 @@ static int volume_label(void *volume,char *out,uint32_t capacity,uint32_t *bytes
     out[used]=0;*bytes=used;
     return finish(session,IFS_FS_OK);
 }
-#ifndef IFS_PFS3_FIRMWARE_BUILD
 /* Describe the canonical hosted format. Formatting still checks
  * the actual host layout, sector size, alignment and write lease. */
 static int default_format_profile(IfsFsFormatProfileV2 *p)
@@ -513,19 +498,14 @@ static const IfsFsFormatProfileOpsV2 format_profile_group={
              IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
     .get_default=default_format_profile
 };
-#endif
 
 static const IfsFsVolumeOpsV2 volume_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsVolumeOpsV2),
              IFS_FS_GROUP_VOLUME,0u,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET
-#ifndef IFS_PFS3_FIRMWARE_BUILD
              |IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_SYNC
-#endif
     },
     .query=query_volume,.label=volume_label
-#ifndef IFS_PFS3_FIRMWARE_BUILD
     ,.format=format_volume,.check=pfs_check,.sync=pfs_sync
-#endif
 };
 static const IfsFsGroupHeaderV2 *query(
     uint32_t id,uint32_t minimum,uint32_t maximum)
@@ -533,14 +513,10 @@ static const IfsFsGroupHeaderV2 *query(
     if(minimum>IFS_FS_GROUP_ABI_V2 || maximum<IFS_FS_GROUP_ABI_V2)
         return NULL;
     if(id==IFS_FS_GROUP_CORE)return &core.header;
-#ifndef IFS_PFS3_FIRMWARE_BUILD
     if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
-#endif
     if(id==IFS_FS_GROUP_VOLUME)return &volume_ops.header;
-#ifndef IFS_PFS3_FIRMWARE_BUILD
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
-#endif
     return NULL;
 }
 __attribute__((used,retain,section(".ifsmeta")))
@@ -549,20 +525,12 @@ static const IfsFsModuleApiV2 api={
     .abi_version=IFS_FS_COMMON_ABI_V2,
     .structure_bytes=sizeof(IfsFsModuleApiV2),
     .format_id="pfs3",
-#ifdef IFS_PFS3_FIRMWARE_BUILD
-    .runtime_profiles=IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE,
-#else
     .runtime_profiles=(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
-#endif
     .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|
                 IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)
-#ifndef IFS_PFS3_FIRMWARE_BUILD
         | IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)
-#endif
 
-#ifndef IFS_PFS3_FIRMWARE_BUILD
                 |IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)
-#endif
                 ,
     .query_group=query
 };

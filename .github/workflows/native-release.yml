@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Qualify and publish canonical Common V2 reader and embedded freestanding ELF.
-name: Qualify and release PFS3 Common V2 reader
+name: Qualify and release the standalone PFS3 reader and offline writer
 on:
   push:
     branches: [main]
@@ -75,6 +74,7 @@ jobs:
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/common/include" tests/test_format.c -ldl -o "$work/format"
           for profile in portable root; do
             sh tests/format_media.sh "$work/format" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so"
+            bash tests/verify-export.sh "$work/tools" "$work/format" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so"
           done
       - name: Determine whether the version needs publishing
         id: version

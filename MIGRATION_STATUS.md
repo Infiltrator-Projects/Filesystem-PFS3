@@ -1,4 +1,4 @@
-# PFS3 Common V2 migration status — 21 November 2026
+# PFS3 Common V2 migration status
 
 The production `PFS3.so` links the source-owned native PFS1/PFS2
 on-disk codec (`native/filesystems/pfs3/core/pfs3_core.c`), the portable
@@ -25,21 +25,17 @@ module; no filesystem-specific `.ko` is distributed as a fallback.
   as successful reads. Allocation totals are recorded, not a full
   independent free-space bitmap verification.
 
-## Firmware and release gate
+## Offline updates
 
-The same native C format engine builds as a no-import freestanding V2 ELF,
-with no glibc, Linux VFS, FUSE or filesystem-specific kernel dependency.
-The ELF is embedded byte-for-byte into the installed `PFS3.so` in its
-`.infiltrator_boot` section. CI has passed the no-import freestanding
-compile, exact ELF carrier comparison, production Common V2 callback tests,
-and installed shared-object/PDF-only checks.
+A writable session requires a durable exclusive Common V2 host and the native PFS1 geometry emitted by the formatter. This profile supports ordinary files in one root directory, up to 32 file heads and 46 additional extent records within one anode block. Directory space can impose a lower limit. The existing direct-index reader also handles other supported read-only media.
 
-**Still unqualified for BOOT:** the released BOOT 0.1.77
-`validate-module` artifact required by the existing firmware gate now
-returns HTTP 404. No replacement validator or altered policy is used.
-Until the unmodified production validator actually accepts the *packaged*
-`PFS3.so`, and OVMF demonstrates real kernel and initramfs reads,
-PFS3 must not be published as BOOT-compatible or marked complete.
+Before accepting mutations, the driver checks the root, extension, deletion directories, allocation maps, anode chains and directory ownership. Relocation copies to unclaimed sectors and verifies the bytes. Two disjoint sets of normal PFS metadata slots allow the next tree to reach durable storage before publishing the new root. While the root is switching, the reserved bitmap protects both generations. Recovery validates every reference and reconciles the union bitmap against the active root. Unrecognised geometry and ambiguous allocation fail closed.
 
-The hosted Debian/native RUN builds are qualification artifacts only.
-No changes to the live Zabbix VM, ESP, certificates, GRUB or boot order.
+The protocol assumes reliable flushes and atomic sector writes. It does not guarantee recovery from a torn physical root sector. PFS2 writes, subdirectory changes, links, active deletion directories, superindexes, large-file layouts and arbitrary third-party PFS1 mutations are outside this writer. Original Amiga hardware and emulator interoperability remain unverified.
+
+## Boot and packaging
+
+The packaged `PFS3.so` is the complete freestanding Common V2 ELF.
+The release workflow checks both installers and exchanges disposable
+images with Hst Imager. Loader acceptance alone does not qualify an
+end-to-end kernel boot, original OS behaviour or hardware crash safety.
