@@ -63,7 +63,7 @@ jobs:
           bash tests/boot-file-fixtures.sh "$work/files/boot"
           bash tests/independent-image.sh "$work/tools" "$work/files/boot" "$work/pfs.img"
           git clone -q https://github.com/Infiltrator-Projects/Libraries "$work/common"
-          git -C "$work/common" checkout -q d23a52693fd3212368d327e1c1302e07ae9510ec
+          git -C "$work/common" checkout -q d46f5104c3fb6db685cd779d65eaccab7e17ea9b
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/common/include" tests/test_namespace_media.c -ldl -o "$work/read"
           for profile in portable root; do
             bash tests/packaged-media.sh "$work/read" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so" "$work/pfs.img" "$work/files"

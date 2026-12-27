@@ -49,7 +49,8 @@ int main(void){
     CHECK(ifs_fs_api_v2_valid(api,"pfs3"));
     CHECK(api->runtime_profiles==IFS_FS_PROFILE_HOSTED);
     CHECK(api->group_mask==(IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|
-                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
+                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|
+                        IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
                             IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)));
     const IfsFsCoreOpsV2 *core=
         (const IfsFsCoreOpsV2 *)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);

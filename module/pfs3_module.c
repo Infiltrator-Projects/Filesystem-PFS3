@@ -452,6 +452,29 @@ static int volume_label(void *volume,char *out,uint32_t capacity,uint32_t *bytes
     out[used]=0;*bytes=used;
     return finish(session,IFS_FS_OK);
 }
+#ifndef IFS_PFS3_FIRMWARE_BUILD
+/* Describe the canonical hosted format. Formatting still checks
+ * the actual host layout, sector size, alignment and write lease. */
+static int default_format_profile(IfsFsFormatProfileV2 *p)
+{
+    if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
+    *p=(IfsFsFormatProfileV2){
+        .structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_ACCEPTS_LABEL,
+        .format_variant=IFS_PFS3_FORMAT_PFS1,.probe_variant=IFS_PFS3_FORMAT_PFS1,
+        .exact_block_bytes=0u,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=UINT64_C(16384)*1024u,
+        .recommended_bytes=UINT64_C(64)*1024u*1024u,
+        .maximum_bytes=UINT64_C(2048)*1024u*1024u
+    };
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile_group={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+    .get_default=default_format_profile
+};
+#endif
+
 static const IfsFsVolumeOpsV2 volume_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsVolumeOpsV2),
              IFS_FS_GROUP_VOLUME,0u,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET
@@ -470,6 +493,9 @@ static const IfsFsGroupHeaderV2 *query(
     if(minimum>IFS_FS_GROUP_ABI_V2 || maximum<IFS_FS_GROUP_ABI_V2)
         return NULL;
     if(id==IFS_FS_GROUP_CORE)return &core.header;
+#ifndef IFS_PFS3_FIRMWARE_BUILD
+    if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
+#endif
     if(id==IFS_FS_GROUP_VOLUME)return &volume_ops.header;
 #ifndef IFS_PFS3_FIRMWARE_BUILD
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
@@ -489,6 +515,10 @@ static const IfsFsModuleApiV2 api={
 #endif
     .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|
                 IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)
+#ifndef IFS_PFS3_FIRMWARE_BUILD
+        | IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)
+#endif
+
 #ifndef IFS_PFS3_FIRMWARE_BUILD
                 |IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)
 #endif
