@@ -10,7 +10,7 @@
 #include <dlfcn.h>
 #include <sys/random.h>
 #include <time.h>
-typedef struct {int fd;uint32_t sector;uint64_t bytes;unsigned writes;} Media;
+typedef struct {int fd;uint32_t sector;uint64_t bytes;unsigned writes,fail_flush;} Media;
 static int rd(void *ctx,uint64_t at,void *p,uint32_t n)
 {
     Media *m=ctx;
@@ -24,7 +24,11 @@ static int wr(void *ctx,uint64_t at,const void *p,uint32_t n)
     ++m->writes;
     return pwrite(m->fd,p,n,(off_t)at)==(ssize_t)n?0:-1;
 }
-static int flush(void *ctx){return fsync(((Media*)ctx)->fd);}
+static int flush(void *ctx){
+    Media *m=ctx;
+    if(fsync(m->fd))return -1;
+    return m->fail_flush&&!--m->fail_flush?-1:0;
+}
 static void *allocate(void *ctx,size_t n){(void)ctx;return malloc(n);}
 static void release(void *ctx,void *p){(void)ctx;free(p);}
 static int entropy(void *ctx,void *p,uint32_t n)
@@ -133,7 +137,70 @@ int main(int argc,char **argv)
         }
     }
     CHECK(counted==free_data && info.free_bytes==(uint64_t)counted*512u);
-    puts("PFS3 native PFS1 format, root directory and allocation maps PASS");
+    const IfsFsDefragOpsV2 *d=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    CHECK(d&&d->recover&&d->verify&&d->execute&&d->plan&&d->release_plan);
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+    void *peer=NULL;
+    CHECK(core->mount(&ro,&peer,&info)==IFS_FS_BUSY&&!peer);
+    CHECK(vol->format(&h,variant,"Busy",0)==IFS_FS_BUSY);
+    CHECK(core->create(mount,"/PROOF",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->create(mount,"/proof",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
+    CHECK(core->create(mount,"/other/name",IFS_FS_ENTRY_FILE)==IFS_FS_UNSUPPORTED);
+    unsigned char payload[1025]={0},actual[1025];
+    for(unsigned i=0;i<sizeof(payload);i++)payload[i]=(unsigned char)(i*19+3);
+    CHECK(core->write(mount,"/proof",0,payload,512)==IFS_FS_OK);
+    CHECK(core->create(mount,"/BLOCKER",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/BLOCKER",0,payload,512)==IFS_FS_OK);
+    CHECK(core->write(mount,"/PROOF",512,payload+512,513)==IFS_FS_OK);
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    /* A failed barrier must never permit a mixture of old and new bytes.
+     * Close the session so that recovery cannot use a saved plan. */
+    for(unsigned trial=1;trial<=4;trial++){
+        CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+        m.fail_flush=trial;
+        unsigned char replacement[3]={51,(unsigned char)trial,77};
+        CHECK(core->write(mount,"/PROOF",511,replacement,3)==IFS_FS_IO_ERROR);
+        CHECK(!m.fail_flush&&core->unmount(mount)==IFS_FS_OK);
+        if(trial>=3)memcpy(payload+511,replacement,3);
+        CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+        uint64_t fixed=UINT64_MAX;
+        CHECK(d->recover(mount,0,&fixed)==IFS_FS_OK&&fixed==(trial==2||trial==3));
+        CHECK(d->recover(mount,0,&fixed)==IFS_FS_OK&&!fixed);
+        CHECK(core->read(mount,"/PROOF",0,actual,sizeof(actual))==IFS_FS_OK);
+        CHECK(!memcmp(actual,payload,sizeof(actual)));
+        CHECK(vol->check(mount,0,&errors)==IFS_FS_OK&&!errors);
+        CHECK(core->unmount(mount)==IFS_FS_OK);
+    }
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+    void *plan=NULL;uint64_t moved=0;
+    CHECK(d->plan(mount,"/",10,&plan)==IFS_FS_OK&&plan);
+    CHECK(core->unmount(mount)==IFS_FS_BUSY);
+    CHECK(core->create(mount,"/busy",IFS_FS_ENTRY_FILE)==IFS_FS_BUSY);
+    CHECK(d->execute(mount,plan,&moved)==IFS_FS_OK&&moved>=sizeof(payload));
+    CHECK(d->verify(mount,plan)==IFS_FS_OK);d->release_plan(mount,plan);
+    CHECK(core->write(mount,"/PROOF",0,"P",1)==IFS_FS_OK);payload[0]='P';
+    CHECK(vol->sync(mount)==IFS_FS_OK&&core->unmount(mount)==IFS_FS_OK);
+    CHECK(core->mount(&ro,&mount,&info)==IFS_FS_OK);
+    CHECK(core->write(mount,"/PROOF",0,payload,1)==IFS_FS_ACCESS);
+    CHECK(core->read(mount,"/PROOF",0,actual,sizeof(actual))==IFS_FS_OK);
+    CHECK(!memcmp(actual,payload,sizeof(actual)));
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    /* Deliberately free one owned sector. Refuse a writable mount and
+     * prove that rejecting broken ownership does not issue a repair. */
+    CHECK(pread(m.fd,root,sizeof(root),1024)==(ssize_t)sizeof(root));
+    unsigned char idx[1024],bits[1024];
+    CHECK(pread(m.fd,idx,1024,(off_t)word(root+96)*512)==1024);
+    off_t bm=(off_t)word(idx+12)*512;
+    CHECK(pread(m.fd,bits,1024,bm)==1024);
+    unsigned bit=12;
+    while(bit<1024&&bits[bit]==255)bit++;
+    CHECK(bit<1024);
+    unsigned char bad=255;
+    CHECK(pwrite(m.fd,&bad,1,bm+bit)==1);
+    unsigned writes=m.writes;
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_CORRUPT&&!mount&&m.writes==writes);
+    CHECK(pwrite(m.fd,bits+bit,1,bm+bit)==1&&fsync(m.fd)==0);
+    puts("PFS1 allocation census, failed barriers, relocation, recovery and file bytes PASS");
     result=0;
 done:
     close(m.fd);dlclose(lib);
