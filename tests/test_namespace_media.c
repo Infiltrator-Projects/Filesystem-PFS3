@@ -93,7 +93,7 @@ int main(int argc, char **argv)
     CHECK(ifs_fs_api_v2_valid(api, "pfs3"));
     const IfsFsCoreOpsV2 *core = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *vol = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_VOLUME);
-    CHECK(core && core->stat && core->directory_entry && core->read && !core->write && vol &&
+    CHECK(core && core->stat && core->directory_entry && core->read && core->write && core->create && vol &&
           vol->query);
     Device device = {open(argv[2], O_RDONLY), (uint32_t)strtoul(argv[4], NULL, 10), 0};
     struct stat st;
@@ -121,6 +121,8 @@ int main(int argc, char **argv)
     if (rc)
         fprintf(stderr, "mount returned %d on %s\n", rc, argv[2]);
     CHECK(rc == IFS_FS_OK && mount && info.total_bytes == host.volume_bytes);
+    CHECK(core->write(mount, "/vmlinuz", 0, "X", 1) == IFS_FS_ACCESS);
+    CHECK(core->create(mount, "/forbidden", IFS_FS_ENTRY_FILE) == IFS_FS_ACCESS);
     {
         CHECK(core->mount(&host, &second, &info) == IFS_FS_OK && second && second != mount);
         CHECK(core->unmount(second) == IFS_FS_OK && vol->query(second, &info) == IFS_FS_INVALID);
