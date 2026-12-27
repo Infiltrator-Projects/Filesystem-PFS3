@@ -96,7 +96,10 @@ int main(int argc,char **argv)
     CHECK(core->directory_entry(mount,"/",0u,&entry)==IFS_FS_END);
     CHECK(vol->format(&h,variant,"NativePFS",0u)==IFS_FS_BUSY);
     CHECK(core->unmount(mount)==IFS_FS_OK);
-    CHECK(core->mount(&h,&mount,&info)==IFS_FS_ACCESS && !mount);
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK && mount);
+    uint64_t errors=UINT64_MAX;
+    CHECK(vol->check(mount,0,&errors)==IFS_FS_OK && !errors);
+    CHECK(core->unmount(mount)==IFS_FS_OK);
     unsigned char root[512],boot[512];
     CHECK(pread(m.fd,root,sizeof(root),1024)==(ssize_t)sizeof(root));
     CHECK(pread(m.fd,boot,sizeof(boot),0)==(ssize_t)sizeof(boot));

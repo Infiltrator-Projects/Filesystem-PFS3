@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Strict Common V2 PFS1/PFS2 read-only probe, mount and volume query.
+ * Common V2 PFS1/PFS2 reader and offline PFS1 writer.
  * PFS1 and PFS2 are on-media variants, never ABI generations.
  * On-disk metadata and file reads share the native hosted and firmware core.
- * Defragmentation, writes and repair are not yet qualified V2 services.
+ * Only validated, exclusive direct-index PFS1 images accept writes.
  */
 #include <infiltratr/filesystem_module_v2.h>
 #include <infiltratr/filesystem_ro_sessions_v2.h>
@@ -80,8 +80,9 @@ static IfsFsReadOnlySessionsV2 sessions = IFS_FS_RO_SESSIONS_INIT_V2;
  * The existing Common registry owns lifecycle and rejects stale cookies. */
 typedef struct {
     uintptr_t cookie;
-    unsigned active;
-    IfsFsHostRuntimeV2 host;
+    unsigned active,offline,dirty,updating;
+    void *schedule;
+    IfsFsHostRuntimeV2 host,disk;
 } PfsSession;
 static PfsSession readers[IFS_FS_RO_MAX_SESSIONS_V2];
 
@@ -94,7 +95,7 @@ static PfsSession *acquire(void *volume)
     for (unsigned i=0;i<IFS_FS_RO_MAX_SESSIONS_V2;++i) {
         if (readers[i].cookie==token &&
             sessions.slots[i].cookie==token &&
-            readers[i].active!=UINT_MAX) {
+            !readers[i].updating && !readers[i].dirty && readers[i].active!=UINT_MAX) {
             ++readers[i].active;
             result=&readers[i];
             break;
@@ -136,6 +137,7 @@ static int mount_volume_impl(const IfsFsHostRuntimeV2 *host,void **volume,
             memset(&readers[i].host,0,sizeof(readers[i].host));
             memcpy(&readers[i].host,host,bytes);
             readers[i].host.structure_bytes=(uint32_t)bytes;
+            readers[i].disk=readers[i].host;
             readers[i].cookie=(uintptr_t)token;
             *volume=token;
             break;
@@ -157,7 +159,7 @@ static int unmount_volume(void *volume)
     for (unsigned i=0;i<IFS_FS_RO_MAX_SESSIONS_V2;++i) {
         if (readers[i].cookie!=(uintptr_t)volume ||
             sessions.slots[i].cookie!=(uintptr_t)volume) continue;
-        if (readers[i].active) rc=IFS_FS_BUSY;
+        if (readers[i].active||readers[i].updating||readers[i].schedule) rc=IFS_FS_BUSY;
         else {
             sessions.slots[i]=(IfsFsReadOnlySessionSlotV2){0};
             readers[i]=(PfsSession){0};
@@ -378,6 +380,11 @@ static int format_volume(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     atomic_flag_clear_explicit(&format_gate,memory_order_release);
     return rc;
 }
+#include "offline_metadata.h"
+#include "offline_graph.h"
+#include "offline_transaction.h"
+#include "offline_write.h"
+#include "offline_schedule.h"
 #endif
 static int mount_volume(const IfsFsHostRuntimeV2 *h,void **volume,IfsFsVolumeInfoV2 *info)
 {
@@ -387,8 +394,10 @@ static int mount_volume(const IfsFsHostRuntimeV2 *h,void **volume,IfsFsVolumeInf
         return IFS_FS_BUSY;
     }
 #endif
+#ifdef IFS_PFS3_FIRMWARE_BUILD
     int rc=mount_volume_impl(h,volume,info);
-#ifndef IFS_PFS3_FIRMWARE_BUILD
+#else
+    int rc=offline_mount(h,volume,info);
     atomic_flag_clear_explicit(&format_gate,memory_order_release);
 #endif
     return rc;
@@ -404,16 +413,47 @@ static int map_path(void *volume,const char *path,uint64_t first,
     return session?finish(session,ifs_pfs3_v2_reader_map(&session->host,path,
                          first,out,capacity,written)):IFS_FS_INVALID;
 }
+static uint32_t space_state(const void *data,uint64_t unit)
+{
+    const Medium *m=data;
+    return available(m,m->base+(unsigned)unit)?IFS_FS_SPACE_FREE:IFS_FS_SPACE_ALLOCATED;
+}
+static int allocation_map(void *volume,uint64_t first,IfsFsAllocationRangeV2 *out,
+                          uint32_t capacity,uint32_t *written)
+{
+    if(!written)return IFS_FS_INVALID;
+    *written=0;
+    PfsSession *s=acquire(volume);
+    if(!s)return IFS_FS_INVALID;
+    Medium *m=NULL;int rc=open_medium(&s->disk,0,&m);
+    if(!rc)rc=ifs_fs_block_map_page_v2(&s->disk,(uint64_t)m->base*B,m->total-m->base,
+        B,m,space_state,first,out,capacity,written);
+    discard_memory(&s->disk,m);return finish(s,rc);
+}
+static const IfsFsAllocationOpsV2 allocation_ops={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(allocation_ops),IFS_FS_GROUP_ALLOCATION,0u,
+             IFS_FS_ALLOCATION_MAP},
+    .map=allocation_map
+};
 static const IfsFsDefragOpsV2 defrag_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
-             IFS_FS_DEFRAG_MAP},
+             IFS_FS_DEFRAG_ALL},
+    .plan=pfs_plan,.execute=pfs_execute,.verify=pfs_verify,.release_plan=pfs_release,
+    .recover=pfs_recover,
     .map=map_path
 };
 #endif
 static const IfsFsCoreOpsV2 core={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsCoreOpsV2),
              IFS_FS_GROUP_CORE,0u,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|
-             IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ},
+             IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ
+#ifndef IFS_PFS3_FIRMWARE_BUILD
+             |IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE
+#endif
+    },
+#ifndef IFS_PFS3_FIRMWARE_BUILD
+    .create=pfs_new,.write=pfs_write_range,
+#endif
     .probe=probe,.mount=mount_volume,.unmount=unmount_volume,
     .stat=stat_path,.directory_entry=list_path,.read=read_file
 };
@@ -479,12 +519,12 @@ static const IfsFsVolumeOpsV2 volume_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsVolumeOpsV2),
              IFS_FS_GROUP_VOLUME,0u,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET
 #ifndef IFS_PFS3_FIRMWARE_BUILD
-             |IFS_FS_VOLUME_FORMAT
+             |IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_SYNC
 #endif
     },
     .query=query_volume,.label=volume_label
 #ifndef IFS_PFS3_FIRMWARE_BUILD
-    ,.format=format_volume
+    ,.format=format_volume,.check=pfs_check,.sync=pfs_sync
 #endif
 };
 static const IfsFsGroupHeaderV2 *query(
@@ -499,6 +539,7 @@ static const IfsFsGroupHeaderV2 *query(
     if(id==IFS_FS_GROUP_VOLUME)return &volume_ops.header;
 #ifndef IFS_PFS3_FIRMWARE_BUILD
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
+    if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
 #endif
     return NULL;
 }
@@ -520,7 +561,7 @@ static const IfsFsModuleApiV2 api={
 #endif
 
 #ifndef IFS_PFS3_FIRMWARE_BUILD
-                |IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)
+                |IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)
 #endif
                 ,
     .query_group=query
