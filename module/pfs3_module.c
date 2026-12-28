@@ -435,10 +435,9 @@ static const IfsFsDefragOpsV2 defrag_ops={
 };
 static const IfsFsCoreOpsV2 core={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsCoreOpsV2),
-             IFS_FS_GROUP_CORE,0u,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|
-             IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ
-             |IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE
+             IFS_FS_GROUP_CORE,0u,IFS_FS_CORE_ALL
     },
+    .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular,
     .create=pfs_new,.write=pfs_write_range,
     .probe=probe,.mount=mount_volume,.unmount=unmount_volume,
     .stat=stat_path,.directory_entry=list_path,.read=read_file

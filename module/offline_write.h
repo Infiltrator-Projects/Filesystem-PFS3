@@ -157,10 +157,10 @@ static int rebuild_leaf(Medium *m,unsigned change,const Span *replacement,unsign
 static int copy_ranges(Medium *m,Medium *next,unsigned file,uint64_t at,
                        const uint8_t *src,unsigned bytes,unsigned dest)
 {
-    Regular *f=m->file+file;uint64_t size=f->size>at+bytes?f->size:at+bytes;
+    Regular *f=m->file+file;uint64_t size=!bytes&&!dest?at:(f->size>at+bytes?f->size:at+bytes);
     if(size>UINT32_MAX)return IFS_FS_UNSUPPORTED;
     unsigned count=block_count(size),old=block_count(f->size);
-    if(count-old>m->free||m->free-(count-old)<word32(m->root+72))return IFS_FS_NO_SPACE;
+    if(count>old&&(count-old>m->free||m->free-(count-old)<word32(m->root+72)))return IFS_FS_NO_SPACE;
     unsigned run=0,offset=0,search=m->base,nr=0;
     Span replacement[RUN_MAX];uint8_t buffer[B];
     for(unsigned i=0;i<count;i++){
@@ -198,7 +198,11 @@ static int copy_ranges(Medium *m,Medium *next,unsigned file,uint64_t at,
             replacement[nr++]=(Span){block,1};
         }
     }
-    next->free-=count-old;
+    for(;run<f->number;run++,offset=0){
+        Span x=m->runs[f->first+run];
+        for(unsigned j=offset;j<x.n;j++)assign(next,x.key+j,1);
+    }
+    next->free=next->free+old-count;
     return rebuild_leaf(next,file,replacement,nr,size);
 }
 static int change_file(PfsSession *s,Medium *m,unsigned file,uint64_t at,
@@ -223,3 +227,66 @@ static int pfs_write_range(void *handle,const char *path,uint64_t at,const void 
     else if(n)rc=change_file(s,m,(unsigned)file,at,src,n,0);
     return unpin(s,m,rc);
 }
+
+/* Repack the variable-length directory and rebuild all split-anode links
+ * in the alternate metadata bank before switching the root. */
+static int pack_objects(Medium *m,Medium *next,unsigned change,const char *to,unsigned n)
+{
+    uint8_t *dir=directory(next);
+    unsigned at=20;memset(dir+at,0,FMT_RESERVED-at);
+    next->files=0;
+    for(unsigned i=0;i<m->files;i++){
+        const Regular *f=m->file+i;
+        if(i==change&&!to){
+            for(unsigned r=0;r<f->number;r++){
+                Span x=m->runs[f->first+r];
+                for(unsigned j=0;j<x.n;j++)assign(next,x.key+j,1);
+                next->free+=x.n;
+            }
+            continue;
+        }
+        const uint8_t *old=directory(m)+f->pos;
+        const char *name=i==change?to+1:(const char *)old+18;
+        unsigned len=i==change?n:old[17],span=entry_length(len);
+        if(at+span>=FMT_RESERVED)return IFS_FS_NO_SPACE;
+        Regular *out=next->file+next->files;*out=*f;
+        out->pos=at;out->node=FIRST_FILE+next->files++;
+        memcpy(dir+at,old,18);fmt32(dir+at+2,out->node);
+        dir[at]=(uint8_t)span;dir[at+17]=(uint8_t)len;
+        memcpy(dir+at+18,name,len);at+=span;
+    }
+    return rebuild_leaf(next,FILE_MAX,NULL,0,0);
+}
+static int edit_file(void *handle,const char *path,const char *to,uint64_t size,unsigned op)
+{
+    unsigned n;int rc=safe_name(path,&n);if(rc)return rc;
+    if(op==IFS_FS_CORE_RENAME){rc=safe_name(to,&n);if(rc)return rc;}
+    PfsSession *s;rc=pin(handle,1,0,&s);if(rc)return rc;
+    Medium *m=NULL;rc=s->schedule?IFS_FS_BUSY:open_medium(&s->disk,0,&m);
+    if(rc)return unpin(s,m,rc);
+    int index=lookup_regular(m,path+1);
+    if(index<0)return unpin(s,m,IFS_FS_NOT_FOUND);
+    unsigned i=(unsigned)index;
+    if(op==IFS_FS_CORE_TRUNCATE){
+        if(size>s->disk.volume_bytes)return unpin(s,m,IFS_FS_NO_SPACE);
+        rc=size==m->file[i].size?IFS_FS_OK:change_file(s,m,i,size,NULL,0,0);
+        return unpin(s,m,rc);
+    }
+    if(to){
+        int other=lookup_regular(m,to+1);
+        if(other>=0&&other!=index)
+            return unpin(s,m,IFS_FS_EXISTS);
+    }
+    Medium *next=duplicate(m);if(!next)return unpin(s,m,IFS_FS_NO_MEMORY);
+    rc=pack_objects(m,next,i,to,n);
+    if(rc)discard_memory(m->host,next);
+    else rc=submit(s,m,next);
+    return unpin(s,m,rc);
+}
+
+static int remove_regular(void *h,const char *p)
+{return edit_file(h,p,NULL,0,IFS_FS_CORE_REMOVE);}
+static int rename_regular(void *h,const char *p,const char *to)
+{return edit_file(h,p,to,0,IFS_FS_CORE_RENAME);}
+static int truncate_regular(void *h,const char *p,uint64_t bytes)
+{return edit_file(h,p,NULL,bytes,IFS_FS_CORE_TRUNCATE);}
