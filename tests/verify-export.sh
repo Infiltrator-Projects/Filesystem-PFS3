@@ -17,6 +17,7 @@ cli="$tools/hst.imager"
 "$cli" rdb part import partition.hdf disk.img DH0 PDS3 --bootable
 mkdir extracted
 "$cli" fs copy disk.img/rdb/DH0/PROOF extracted
+"$cli" fs copy disk.img/rdb/DH0/BOOT/TOOLS/NESTED extracted
 python3 - <<'PY'
 from pathlib import Path
 expected = bytearray((i * 19 + 3) & 255 for i in range(1025))
@@ -24,5 +25,7 @@ expected[511:514] = bytes([51, 4, 77])
 expected[0] = ord('P')
 if Path('extracted/PROOF').read_bytes() != expected:
     raise SystemExit("Independent PFS1 recovery readback mismatch")
-print("All 1025 bytes matched through Hst Imager")
+if Path('extracted/NESTED').read_bytes() != expected:
+    raise SystemExit("Independent nested PFS1 file mismatch")
+print("Root and nested 1025-byte files matched through Hst Imager")
 PY

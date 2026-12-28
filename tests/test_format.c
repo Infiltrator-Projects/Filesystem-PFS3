@@ -159,7 +159,10 @@ int main(int argc,char **argv)
     CHECK(vol->format(&h,variant,"Busy",0)==IFS_FS_BUSY);
     CHECK(core->create(mount,"/PROOF",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
     CHECK(core->create(mount,"/proof",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
-    CHECK(core->create(mount,"/other/name",IFS_FS_ENTRY_FILE)==IFS_FS_UNSUPPORTED);
+    unsigned before=m.writes;
+    CHECK(core->create(mount,"/other/name",IFS_FS_ENTRY_FILE)==IFS_FS_NOT_FOUND);
+    CHECK(core->create(mount,"/PROOF/name",IFS_FS_ENTRY_FILE)==IFS_FS_NOT_FOUND);
+    CHECK(m.writes==before);
     unsigned char payload[1025]={0},actual[1025];
     for(unsigned i=0;i<sizeof(payload);i++)payload[i]=(unsigned char)(i*19+3);
     CHECK(core->write(mount,"/proof",0,payload,512)==IFS_FS_OK);
@@ -199,6 +202,78 @@ int main(int argc,char **argv)
     CHECK(core->read(mount,"/PROOF",0,actual,sizeof(actual))==IFS_FS_OK);
     CHECK(!memcmp(actual,payload,sizeof(actual)));
     CHECK(core->unmount(mount)==IFS_FS_OK);
+    /* Two directories and a file under the same name in different
+     * namespaces. Exercise both sides of the durable root switch. */
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+    CHECK(core->create(mount,"/STAGE",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+    CHECK(core->create(mount,"/stage/bin",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+    CHECK(core->create(mount,"/BOOT",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+    CHECK(core->create(mount,"/STAGE/BIN/PROOF",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/STAGE/bin/proof",0,payload,512)==IFS_FS_OK);
+    CHECK(core->create(mount,"/BOOT/tmp",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/BOOT/tmp",0,payload,512)==IFS_FS_OK);
+    CHECK(core->write(mount,"/STAGE/bin/proof",512,payload+512,513)==IFS_FS_OK);
+    before=m.writes;
+    CHECK(core->create(mount,"/stage/BIN/proof",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_EXISTS);
+    CHECK(core->rename(mount,"/STAGE","/stage/bin/child")==IFS_FS_INVALID);
+    CHECK(core->rename(mount,"/STAGE/bin","/boot/TMP")==IFS_FS_EXISTS);
+    CHECK(core->remove(mount,"/STAGE/bin")==IFS_FS_BUSY);
+    CHECK(core->truncate(mount,"/STAGE",3)==IFS_FS_INVALID);
+    CHECK(core->write(mount,"/boot",0,payload,1)==IFS_FS_INVALID);
+    CHECK(core->create(mount,"/BOOT/../x",IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    CHECK(m.writes==before);
+    CHECK(d->plan(mount,"/stage",10,&plan)==IFS_FS_OK);
+    CHECK(d->execute(mount,plan,&moved)==IFS_FS_OK&&moved==sizeof(payload));
+    CHECK(d->verify(mount,plan)==IFS_FS_OK);d->release_plan(mount,plan);
+    for(unsigned trial=2;trial<=3;trial++){
+        m.fail_flush=trial;
+        CHECK(core->rename(mount,"/stage/BIN","/BOOT/TOOLS")==IFS_FS_IO_ERROR);
+        CHECK(!m.fail_flush&&core->unmount(mount)==IFS_FS_OK);
+        CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+        uint64_t fixed=0;
+        CHECK(d->recover(mount,0,&fixed)==IFS_FS_OK&&fixed==1);
+        CHECK(d->recover(mount,0,&fixed)==IFS_FS_OK&&!fixed);
+        const char *old="/STAGE/bin/PROOF",*newpath="/BOOT/TOOLS/PROOF";
+        CHECK(core->stat(mount,trial==2?newpath:old,&entry)==IFS_FS_NOT_FOUND);
+        CHECK(core->read(mount,trial==2?old:newpath,0,actual,sizeof(actual))==IFS_FS_OK);
+        CHECK(!memcmp(payload,actual,sizeof(payload)));
+        CHECK(vol->check(mount,0,&errors)==IFS_FS_OK&&!errors);
+    }
+    CHECK(core->remove(mount,"/stage")==IFS_FS_OK);
+    CHECK(core->remove(mount,"/boot/tmp")==IFS_FS_OK);
+    CHECK(core->create(mount,"/BOOT/TEMP",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+    CHECK(core->rename(mount,"/BOOT/TOOLS/proof","/boot/temp/data")==IFS_FS_OK);
+    CHECK(core->truncate(mount,"/boot/temp/data",512)==IFS_FS_OK);
+    CHECK(core->write(mount,"/boot/temp/data",512,payload+512,513)==IFS_FS_OK);
+    CHECK(core->rename(mount,"/boot/temp/data","/boot/tools/NESTED")==IFS_FS_OK);
+    CHECK(core->remove(mount,"/boot/temp")==IFS_FS_OK);
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    CHECK(core->mount(&ro,&mount,&info)==IFS_FS_OK);
+    CHECK(core->directory_entry(mount,"/boot",0,&entry)==IFS_FS_OK&&
+          entry.type==IFS_FS_ENTRY_DIRECTORY&&!strcmp(entry.name,"TOOLS"));
+    CHECK(core->directory_entry(mount,"/boot",1,&entry)==IFS_FS_END);
+    CHECK(core->read(mount,"/boot/tools/nested",0,actual,sizeof(actual))==IFS_FS_OK);
+    CHECK(!memcmp(payload,actual,sizeof(payload)));
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    /* Verify the native reserved count, anode references and parent
+     * directly. An incorrect parent must refuse writes before recovery. */
+    CHECK(pread(m.fd,root,512,1024)==512);
+    CHECK(word(root+60)==free_reserved-2);
+    unsigned char ib[1024],ab[1024],db[1024];
+    CHECK(pread(m.fd,ib,1024,(off_t)word(root+116)*512)==1024);
+    CHECK(pread(m.fd,ab,1024,(off_t)word(ib+12)*512)==1024);
+    off_t child=(off_t)word(ab+16+12*9+4)*512;
+    CHECK(pread(m.fd,db,1024,child)==1024);
+    CHECK(word(db)==0x44420000&&word(db+12)==9&&word(db+16)==10);
+    unsigned char invalid_parent[4]={0,0,0,9};
+    CHECK(pwrite(m.fd,invalid_parent,4,child+16)==4);
+    before=m.writes;
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_CORRUPT&&!mount&&m.writes==before);
+    CHECK(pwrite(m.fd,db+16,4,child+16)==4&&fsync(m.fd)==0);
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+    CHECK(vol->check(mount,0,&errors)==IFS_FS_OK&&!errors);
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    printf("PFS%u sector=%u nested directories, cross-parent moves, allocation and recovery PASS\n",variant,m.sector);
     /* Deliberately free one owned sector. Refuse a writable mount and
      * prove that rejecting broken ownership does not issue a repair. */
     CHECK(pread(m.fd,root,sizeof(root),1024)==(ssize_t)sizeof(root));

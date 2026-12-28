@@ -29,11 +29,13 @@ Boot and the operating system use one standalone Common V2 ELF. The module expos
 
 ## 4. Integrity, mutation, allocation and recovery
 
-A writable session requires a durable exclusive Common V2 host and the direct-index PFS1 or PFS2 geometry emitted by the formatter. This profile supports ordinary files in one root directory, up to 32 file heads and 46 additional extent records within one anode block. Directory space can impose a lower limit. The existing direct-index reader also handles other supported read-only media.
+A writable session requires a durable exclusive Common V2 host and the direct-index PFS1 or PFS2 geometry emitted by the formatter. This profile supports up to 32 ordinary files and nested directories in total, with 46 additional extent records within one anode block. Each directory has one 1024-byte directory block. Names are case-insensitive ASCII up to 107 bytes. Directory space can impose a lower limit. Creation, cross-directory moves, removal of empty directories and subtree relocation preserve surviving anode numbers. The existing direct-index reader also handles other supported read-only media.
 
 Before accepting mutations, the driver checks the root, extension, deletion directories, allocation maps, anode chains and directory ownership. Relocation copies to unclaimed sectors and verifies the bytes. Two disjoint sets of normal PFS metadata slots allow the next tree to reach durable storage before publishing the new root. While the root is switching, the reserved bitmap protects both generations. Recovery validates every reference and reconciles the union bitmap against the active root. Unrecognised geometry and ambiguous allocation fail closed.
 
-The protocol assumes reliable flushes and atomic sector writes. It does not guarantee recovery from a torn physical root sector. Subdirectory changes, links, active deletion directories, superindexes, files with nonzero high size words and arbitrary third-party media mutations are outside this writer. Original Amiga hardware and emulator interoperability remain unverified.
+For each directory the driver checks the native DB header, the parent and owner anodes, and the reserved block allocation. A parent cannot be moved into its own subtree. The alternate bank receives each child block before the new root is published. Qualification includes failures on either side of a cross-directory move, rejection of a damaged parent pointer and an independent Hst Imager read of a nested file on PFS1.
+
+The protocol assumes reliable flushes and atomic sector writes. It does not guarantee recovery from a torn physical root sector. Multi-block directory writes, links, active deletion directories, superindexes, files with nonzero high size words and arbitrary third-party media mutations are outside this writer. Original Amiga hardware and emulator interoperability remain unverified.
 
 ## 5. Build, installation and release
 

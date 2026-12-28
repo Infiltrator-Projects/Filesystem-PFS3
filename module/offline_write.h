@@ -93,33 +93,59 @@ static int pfs_sync(void *handle)
     IfsFsHostRuntimeV2 *h=&s->disk;
     return unpin(s,NULL,h->flush(h->context)?IFS_FS_IO_ERROR:IFS_FS_OK);
 }
-static int safe_name(const char *path,unsigned *n)
+typedef struct {unsigned parent,n;const char *name;int index;} Target;
+static int find_path(Medium *m,const char *path,Target *t)
 {
-    if(!path||path[0]!='/'||!path[1])return IFS_FS_INVALID;
-    *n=0;const char *name=path+1;
-    while(name[*n]){
-        unsigned c=(uint8_t)name[*n];
-        if(*n==107||c<32||c>126||c=='/'||c==':')return IFS_FS_UNSUPPORTED;
-        (*n)++;
+    if(!path||*path!='/')return IFS_FS_INVALID;
+    const char *name=path+1;
+    unsigned parent=TOP_DIR;
+    for(unsigned depth=0;depth<=FILE_MAX;depth++){
+        unsigned n=0;
+        while(name[n]&&name[n]!='/'){
+            if(n==107)return IFS_FS_UNSUPPORTED;
+            n++;
+        }
+        int rc=valid_part(name,n);if(rc)return rc;
+        int i=lookup_child(m,parent,name,n);
+        if(!name[n]){
+            *t=(Target){parent,n,name,i};
+            return IFS_FS_OK;
+        }
+        if(i<0||!m->file[i].is_dir)return IFS_FS_NOT_FOUND;
+        parent=m->file[i].node;
+        name+=n+1;
     }
-    if((*n==1&&name[0]=='.')||(*n==2&&name[0]=='.'&&name[1]=='.'))return IFS_FS_INVALID;
-    return IFS_FS_OK;
+    return IFS_FS_INVALID;
+}
+/* Parent links have already been checked against the rooted directory
+ * graph. The bound also prevents an accidental loop during a move. */
+static int below(Medium *m,unsigned parent,unsigned ancestor)
+{
+    for(unsigned i=0;i<=FILE_MAX&&parent!=TOP_DIR;i++){
+        if(parent==ancestor)return 1;
+        parent=word32(folder(m,parent)+16);
+    }
+    return 0;
 }
 static int pfs_new(void *handle,const char *path,uint32_t type)
 {
-    if(type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
-    unsigned n;int rc=safe_name(path,&n);if(rc)return rc;
-    PfsSession *s;rc=pin(handle,1,0,&s);if(rc)return rc;
+    if(type!=IFS_FS_ENTRY_FILE&&type!=IFS_FS_ENTRY_DIRECTORY)return IFS_FS_UNSUPPORTED;
+    PfsSession *s;int rc=pin(handle,1,0,&s);if(rc)return rc;
     Medium *m=NULL;rc=s->schedule?IFS_FS_BUSY:open_medium(&s->disk,0,&m);
     if(rc)return unpin(s,m,rc);
-    const char *name=path+1;
-    if(lookup_regular(m,name)>=0)return unpin(s,m,IFS_FS_EXISTS);
-    unsigned len=entry_length(n);
-    if(m->files>=FILE_MAX||m->end+len>=FMT_RESERVED)return unpin(s,m,IFS_FS_NO_SPACE);
+    Target t;rc=find_path(m,path,&t);if(rc)return unpin(s,m,rc);
+    if(t.index>=0)return unpin(s,m,IFS_FS_EXISTS);
+    unsigned n=t.n,len=entry_length(n),pos=m->end[t.parent-TOP_DIR];
+    if(m->files>=FILE_MAX||pos+len>=FMT_RESERVED)return unpin(s,m,IFS_FS_NO_SPACE);
+    unsigned node=FIRST_FILE;
+    while(node<EXTRA&&object_index(m,node)>=0)node++;
+    if(node>=EXTRA)return unpin(s,m,IFS_FS_NO_SPACE);
     Medium *next=duplicate(m);if(!next)return unpin(s,m,IFS_FS_NO_MEMORY);
-    unsigned node=FIRST_FILE+m->files;
-    uint8_t *d=directory(next)+m->end;
-    memset(d,0,len+1);d[0]=(uint8_t)len;d[1]=0xfd;
+    unsigned is_dir=type==IFS_FS_ENTRY_DIRECTORY;
+    next->file[next->files++]=(Regular){node,pos,m->runs_used,0,t.parent,is_dir,0};
+    uint8_t *d=folder(next,t.parent)+pos;
+    const char *name=t.name;
+    memset(d,0,len+1);d[0]=(uint8_t)len;d[1]=is_dir?2:0xfd;
     fmt32(d+2,node);d[17]=(uint8_t)n;memcpy(d+18,name,n);
     memcpy(d+10,m->root+12,6);
     if(m->host->realtime_ns){
@@ -130,7 +156,11 @@ static int pfs_new(void *handle,const char *path,uint32_t type)
             fmt16(d+14,(uint32_t)(seconds%60)*50);
         }
     }
-    fmt32(an(next,node)+4,UINT32_MAX);
+    if(is_dir){
+        uint8_t *db=folder(next,node);
+        memset(db,0,FMT_RESERVED);
+        fmt16(db,0x4442);fmt32(db+12,node);
+    }else fmt32(an(next,node)+4,UINT32_MAX);
     return unpin(s,m,submit(s,m,next));
 }
 /* File heads retain stable split-anode ids. Only continuation nodes
@@ -143,7 +173,8 @@ static int rebuild_leaf(Medium *m,unsigned change,const Span *replacement,unsign
         const Regular *f=m->file+i;
         const Span *spans=i==change?replacement:m->runs+f->first;
         unsigned count=i==change?nr:f->number,id=f->node;
-        if(i==change)fmt32(directory(m)+f->pos+6,(uint32_t)size);
+        if(f->is_dir)continue; /* retarget() publishes the DB pointer */
+        if(i==change)fmt32(folder(m,f->parent)+f->pos+6,(uint32_t)size);
         if(!count)fmt32(an(m,id)+4,UINT32_MAX);
         for(unsigned j=0;j<count;j++){
             if(id>=84)return IFS_FS_NO_SPACE;
@@ -215,25 +246,32 @@ static int change_file(PfsSession *s,Medium *m,unsigned file,uint64_t at,
 }
 static int pfs_write_range(void *handle,const char *path,uint64_t at,const void *src,uint32_t n)
 {
-    unsigned length;int rc=safe_name(path,&length);if(rc)return rc;
     if(!src&&n)return IFS_FS_INVALID;
-    PfsSession *s;rc=pin(handle,1,0,&s);if(rc)return rc;
+    PfsSession *s;int rc=pin(handle,1,0,&s);if(rc)return rc;
     const IfsFsHostRuntimeV2 *h=&s->disk;
     if(at>h->volume_bytes||n>h->volume_bytes-at)return unpin(s,NULL,IFS_FS_INVALID);
     Medium *m=NULL;rc=s->schedule?IFS_FS_BUSY:open_medium(h,0,&m);
     if(rc)return unpin(s,m,rc);
-    int file=lookup_regular(m,path+1);
-    if(file<0)rc=IFS_FS_NOT_FOUND;
-    else if(n)rc=change_file(s,m,(unsigned)file,at,src,n,0);
+    Target t;rc=find_path(m,path,&t);
+    if(!rc){
+        if(t.index<0)rc=IFS_FS_NOT_FOUND;
+        else if(m->file[t.index].is_dir)rc=IFS_FS_INVALID;
+        else if(n)rc=change_file(s,m,(unsigned)t.index,at,src,n,0);
+    }
     return unpin(s,m,rc);
 }
 
-/* Repack the variable-length directory and rebuild all split-anode links
- * in the alternate metadata bank before switching the root. */
-static int pack_objects(Medium *m,Medium *next,unsigned change,const char *to,unsigned n)
+/* Repack each affected namespace without renumbering any surviving
+ * object. Keep the old buffers intact until the new root is durable. */
+static int pack_objects(Medium *m,Medium *next,unsigned change,const Target *to)
 {
-    uint8_t *dir=directory(next);
-    unsigned at=20;memset(dir+at,0,FMT_RESERVED-at);
+    memset(directory(next)+20,0,FMT_RESERVED-20);
+    next->end[0]=20;
+    for(unsigned i=0;i<m->files;i++)if(m->file[i].is_dir){
+        unsigned node=m->file[i].node;
+        memset(folder(next,node)+20,0,FMT_RESERVED-20);
+        next->end[node-TOP_DIR]=20;
+    }
     next->files=0;
     for(unsigned i=0;i<m->files;i++){
         const Regular *f=m->file+i;
@@ -245,40 +283,44 @@ static int pack_objects(Medium *m,Medium *next,unsigned change,const char *to,un
             }
             continue;
         }
-        const uint8_t *old=directory(m)+f->pos;
-        const char *name=i==change?to+1:(const char *)old+18;
-        unsigned len=i==change?n:old[17],span=entry_length(len);
-        if(at+span>=FMT_RESERVED)return IFS_FS_NO_SPACE;
-        Regular *out=next->file+next->files;*out=*f;
-        out->pos=at;out->node=FIRST_FILE+next->files++;
-        memcpy(dir+at,old,18);fmt32(dir+at+2,out->node);
-        dir[at]=(uint8_t)span;dir[at+17]=(uint8_t)len;
-        memcpy(dir+at+18,name,len);at+=span;
+        const uint8_t *old=folder(m,f->parent)+f->pos;
+        unsigned parent=i==change?to->parent:f->parent;
+        const char *name=i==change?to->name:(const char *)old+18;
+        unsigned len=i==change?to->n:old[17],span=entry_length(len);
+        unsigned *end=&next->end[parent-TOP_DIR];
+        if(*end+span>=FMT_RESERVED)return IFS_FS_NO_SPACE;
+        Regular *out=next->file+next->files++;
+        *out=*f;out->parent=parent;out->pos=*end;
+        uint8_t *entry=folder(next,parent)+*end;
+        memcpy(entry,old,18);
+        entry[0]=(uint8_t)span;entry[17]=(uint8_t)len;
+        memcpy(entry+18,name,len);*end+=span;
     }
     return rebuild_leaf(next,FILE_MAX,NULL,0,0);
 }
 static int edit_file(void *handle,const char *path,const char *to,uint64_t size,unsigned op)
 {
-    unsigned n;int rc=safe_name(path,&n);if(rc)return rc;
-    if(op==IFS_FS_CORE_RENAME){rc=safe_name(to,&n);if(rc)return rc;}
-    PfsSession *s;rc=pin(handle,1,0,&s);if(rc)return rc;
+    PfsSession *s;int rc=pin(handle,1,0,&s);if(rc)return rc;
     Medium *m=NULL;rc=s->schedule?IFS_FS_BUSY:open_medium(&s->disk,0,&m);
     if(rc)return unpin(s,m,rc);
-    int index=lookup_regular(m,path+1);
-    if(index<0)return unpin(s,m,IFS_FS_NOT_FOUND);
-    unsigned i=(unsigned)index;
+    Target src,dst;
+    rc=find_path(m,path,&src);if(rc)return unpin(s,m,rc);
+    if(src.index<0)return unpin(s,m,IFS_FS_NOT_FOUND);
+    unsigned i=(unsigned)src.index;
+    const Regular *f=m->file+i;
     if(op==IFS_FS_CORE_TRUNCATE){
+        if(f->is_dir)return unpin(s,m,IFS_FS_INVALID);
         if(size>s->disk.volume_bytes)return unpin(s,m,IFS_FS_NO_SPACE);
-        rc=size==m->file[i].size?IFS_FS_OK:change_file(s,m,i,size,NULL,0,0);
+        rc=size==f->size?IFS_FS_OK:change_file(s,m,i,size,NULL,0,0);
         return unpin(s,m,rc);
     }
-    if(to){
-        int other=lookup_regular(m,to+1);
-        if(other>=0&&other!=index)
-            return unpin(s,m,IFS_FS_EXISTS);
-    }
+    if(op==IFS_FS_CORE_RENAME){
+        rc=find_path(m,to,&dst);if(rc)return unpin(s,m,rc);
+        if(dst.index>=0&&dst.index!=src.index)return unpin(s,m,IFS_FS_EXISTS);
+        if(f->is_dir&&below(m,dst.parent,f->node))return unpin(s,m,IFS_FS_INVALID);
+    }else if(f->is_dir&&m->end[f->node-TOP_DIR]!=20)return unpin(s,m,IFS_FS_BUSY);
     Medium *next=duplicate(m);if(!next)return unpin(s,m,IFS_FS_NO_MEMORY);
-    rc=pack_objects(m,next,i,to,n);
+    rc=pack_objects(m,next,i,op==IFS_FS_CORE_RENAME?&dst:NULL);
     if(rc)discard_memory(m->host,next);
     else rc=submit(s,m,next);
     return unpin(s,m,rc);

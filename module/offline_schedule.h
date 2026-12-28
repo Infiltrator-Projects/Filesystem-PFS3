@@ -34,10 +34,13 @@ static int pfs_plan(void *handle,const char *path,uint32_t policy,void **out)
     if(!p)return unpin(s,m,IFS_FS_NO_MEMORY);
     memset(p,0,sizeof(*p));p->token=++plan_serial;
     if(path[1]){
-        unsigned length;rc=safe_name(path,&length);
+        Target t;rc=find_path(m,path,&t);
+        if(!rc&&t.index<0)rc=IFS_FS_NOT_FOUND;
         if(!rc){
-            int file=lookup_regular(m,path+1);
-            rc=file<0?IFS_FS_NOT_FOUND:plan_item(m,(unsigned)file,policy,p);
+            const Regular *f=m->file+t.index;
+            if(!f->is_dir)rc=plan_item(m,(unsigned)t.index,policy,p);
+            else for(unsigned i=0;!rc&&i<m->files;i++)
+                if(below(m,m->file[i].parent,f->node))rc=plan_item(m,i,policy,p);
         }
     }else for(unsigned i=0;!rc&&i<m->files;i++)rc=plan_item(m,i,policy,p);
     if(rc)discard_memory(h,p);
@@ -54,8 +57,8 @@ static int pfs_run(void *handle,void *token,uint64_t *moved)
     if(rc)return unpin(s,NULL,rc);
     for(unsigned i=0;i<p->count;i++){
         const Placement *x=p->files+i;
-        unsigned file=x->node-FIRST_FILE;
-        if(file>=m->files||m->file[file].size!=x->size){rc=IFS_FS_BUSY;break;}
+        int file=object_index(m,x->node);
+        if(file<0||m->file[file].is_dir||m->file[file].size!=x->size){rc=IFS_FS_BUSY;break;}
         if(moved&&p->done==i){
             if(x->move){
                 if(!all_free(m,x->start,x->blocks+x->gap)){rc=IFS_FS_BUSY;break;}
