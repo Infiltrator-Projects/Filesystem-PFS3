@@ -5,6 +5,7 @@
  * Only validated, exclusive direct-index PFS1/PFS2 images accept writes.
  */
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_format_choices_v2.h>
 #include <infiltratr/filesystem_ro_sessions_v2.h>
 #include "pfs3_core.h"
 #include "pfs3_reader_v2.h"
@@ -495,10 +496,32 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
     };
     return IFS_FS_OK;
 }
-static const IfsFsFormatProfileOpsV2 format_profile_group={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
-             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
-    .get_default=default_format_profile
+static int format_choice(uint32_t index,IfsFsFormatChoiceV2 *out)
+{
+    static const char names[][80]={
+        "PFS1 (direct index)",
+        "PFS2 (direct index, large-file mode)"
+    };
+    static const uint32_t variants[]={1u,2u};
+    if(!out || out->structure_bytes<sizeof(*out))return IFS_FS_INVALID;
+    if(index>=sizeof(variants)/sizeof(variants[0]))return IFS_FS_END;
+    *out=(IfsFsFormatChoiceV2){.structure_bytes=sizeof(*out),
+                               .profile={.structure_bytes=sizeof(out->profile)}};
+    int rc=default_format_profile(&out->profile);
+    if(rc)return rc;
+    out->profile.format_variant=variants[index];
+    out->profile.probe_variant=variants[index];
+    out->alternate_probe_variant=variants[index];
+    memcpy(out->name,names[index],sizeof(out->name));
+    return IFS_FS_OK;
+}
+static const IfsFsFormatChoicesOpsV2 format_profile_group={
+    .base={
+        .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatChoicesOpsV2),
+                 IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+        .get_default=default_format_profile
+    },
+    .get_choice=format_choice
 };
 
 static const IfsFsVolumeOpsV2 volume_ops={
@@ -515,7 +538,7 @@ static const IfsFsGroupHeaderV2 *query(
     if(minimum>IFS_FS_GROUP_ABI_V2 || maximum<IFS_FS_GROUP_ABI_V2)
         return NULL;
     if(id==IFS_FS_GROUP_CORE)return &core.header;
-    if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
+    if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.base.header;
     if(id==IFS_FS_GROUP_VOLUME)return &volume_ops.header;
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
