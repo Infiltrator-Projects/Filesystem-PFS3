@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Common V2 PFS1/PFS2 reader and offline PFS1 writer.
+ * Common V2 PFS1/PFS2 reader and offline PFS1/PFS2 writer.
  * PFS1 and PFS2 are on-media variants, never ABI generations.
  * On-disk metadata and file reads share the native hosted and firmware core.
- * Only validated, exclusive direct-index PFS1 images accept writes.
+ * Only validated, exclusive direct-index PFS1/PFS2 images accept writes.
  */
 #include <infiltratr/filesystem_module_v2.h>
 #include <infiltratr/filesystem_ro_sessions_v2.h>
@@ -191,7 +191,7 @@ static int read_file(void *volume,const char *path,uint64_t offset,
     PfsSession *session=acquire(volume);
     return session?finish(session,ifs_pfs3_v2_reader_read(&session->host,path,offset,out,length)):IFS_FS_INVALID;
 }
-/* Classic PFS1 on-media layout as used by PFS3aio 19.2. Reference:
+/* Direct-index PFS1/PFS2 layout as used by PFS3aio 19.2. Reference:
  * original/pfs3aio/format.c and the retained AmiPart format description.
  * The initial profile supports direct indexes, 512-byte filesystem sectors
  * and 1024-byte reserved blocks. Creation uses a single clean initial
@@ -229,7 +229,7 @@ static uint32_t fmt_reserved_count(uint32_t sectors)
     }
     return (result+remaining/80u+31u)&~31u;
 }
-static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
+static int format_impl(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label)
 {
     const uint32_t total=(uint32_t)(h->volume_bytes/FMT_SECTOR);
     const uint32_t reserved=fmt_reserved_count(total);
@@ -309,12 +309,14 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
     fmt32(block+44,used-1u);fmt16(block+54,2u);fmt16(block+56,107u);
     fmt32(block+144,dd0);fmt32(block+148,dd1);
     rc=fmt_write(h,extension,block,sizeof(block));if(rc!=IFS_FS_OK)goto done;
-    fmt32(root,IFS_PFS3_DISK_PFS1);
+    const int large=variant==IFS_PFS3_FORMAT_PFS2;
+    fmt32(root,large?IFS_PFS3_DISK_PFS2:IFS_PFS3_DISK_PFS1);
     fmt32(root+4,IFS_PFS3_MODE_HARDDISK|IFS_PFS3_MODE_SPLITTED_ANODES|
                  IFS_PFS3_MODE_DIR_EXTENSION|IFS_PFS3_MODE_SIZEFIELD|
                  IFS_PFS3_MODE_EXTENSION|IFS_PFS3_MODE_DATESTAMP|
                  IFS_PFS3_MODE_EXTROVING|IFS_PFS3_MODE_LONGFN|
-                 IFS_PFS3_MODE_DELDIR|IFS_PFS3_MODE_SUPERDELDIR);
+                 IFS_PFS3_MODE_DELDIR|IFS_PFS3_MODE_SUPERDELDIR|
+                 (large?IFS_PFS3_MODE_LARGEFILE:0u));
     fmt32(root+8,1u);fmt16(root+12,day);fmt16(root+14,minute);
     fmt16(root+16,tick);fmt16(root+18,0xf0u);
     root[20]=(uint8_t)strlen(label);memcpy(root+21,label,root[20]);
@@ -328,6 +330,7 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
     /* The primary root signature is the commit point: flush every
      * supporting record, including the reserved bitmap and boot block. */
     rc=fmt_write(h,3u,root+512,rootbytes-512u);if(rc!=IFS_FS_OK)goto done;
+    /* PFS3aio MakeBootBlock writes PFS1 even for a PFS2 large-file root. */
     memset(block,0,sizeof(block));fmt32(block,IFS_PFS3_DISK_PFS1);
     rc=fmt_write(h,0u,block,sizeof(block));if(rc!=IFS_FS_OK)goto done;
     if(h->flush(h->context)!=0){rc=IFS_FS_IO_ERROR;goto done;}
@@ -358,7 +361,7 @@ static int format_volume(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     if((h->capabilities&IFS_FS_HOST_READ_ONLY) ||
        !(h->capabilities&IFS_FS_HOST_EXCLUSIVE) ||
        !(h->capabilities&IFS_FS_HOST_DURABLE))return IFS_FS_ACCESS;
-    if(variant!=IFS_PFS3_FORMAT_PFS1 || flags ||
+    if((variant!=IFS_PFS3_FORMAT_PFS1 && variant!=IFS_PFS3_FORMAT_PFS2) || flags ||
        h->logical_sector_bytes>4096u || h->volume_bytes%4096u ||
        h->volume_bytes<16ull*1024u*1024u ||
        h->volume_bytes>2ull*1024u*1024u*1024u)return IFS_FS_UNSUPPORTED;
@@ -375,7 +378,7 @@ static int format_volume(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     for(uint32_t i=0;i<IFS_FS_RO_MAX_SESSIONS_V2;++i)
         if(sessions.slots[i].cookie){rc=IFS_FS_BUSY;break;}
     ifs_fs_ro_sessions_unlock_v2(&sessions);
-    if(rc==IFS_FS_OK)rc=format_impl(h,label);
+    if(rc==IFS_FS_OK)rc=format_impl(h,variant,label);
     atomic_flag_clear_explicit(&format_gate,memory_order_release);
     return rc;
 }

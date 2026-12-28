@@ -79,7 +79,7 @@ int main(int argc,char **argv)
     ro.write_at=NULL;ro.flush=NULL;
     CHECK(ifs_fs_host_v2_valid(&h) && ifs_fs_host_v2_valid(&ro));
     CHECK(vol->format(&ro,variant,"NativePFS",0u)==IFS_FS_ACCESS);
-    CHECK(vol->format(&h,2u,"NativePFS",0u)==IFS_FS_UNSUPPORTED);
+    CHECK(vol->format(&h,3u,"NativePFS",0u)==IFS_FS_UNSUPPORTED);
     CHECK(vol->format(&h,variant,"Invalid:Name",0u)==IFS_FS_INVALID);
     CHECK(!m.writes);
     CHECK(vol->format(&h,variant,"NativePFS",0u)==IFS_FS_OK);
@@ -107,7 +107,8 @@ int main(int argc,char **argv)
     unsigned char root[512],boot[512];
     CHECK(pread(m.fd,root,sizeof(root),1024)==(ssize_t)sizeof(root));
     CHECK(pread(m.fd,boot,sizeof(boot),0)==(ssize_t)sizeof(boot));
-    CHECK(!memcmp(root,"PFS\001",4u) && !memcmp(root,boot,4u));
+    CHECK(word(boot)==0x50465301u && word(root)==(0x50465300u|variant));
+    CHECK(word(root+4)==(variant==2u?0xf7fu:0x77fu));
     /* Independently count the reserved and general allocation bitmaps
      * using on-disk geometry, not the provider's cached free summary. */
     uint32_t reserved=(word(root+52)-word(root+56)+1u)/2u;
@@ -200,7 +201,7 @@ int main(int argc,char **argv)
     unsigned writes=m.writes;
     CHECK(core->mount(&h,&mount,&info)==IFS_FS_CORRUPT&&!mount&&m.writes==writes);
     CHECK(pwrite(m.fd,bits+bit,1,bm+bit)==1&&fsync(m.fd)==0);
-    puts("PFS1 allocation census, failed barriers, relocation, recovery and file bytes PASS");
+    printf("PFS%u allocation census, failed barriers, relocation, recovery and file bytes PASS\n",variant);
     result=0;
 done:
     close(m.fd);dlclose(lib);

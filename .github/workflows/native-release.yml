@@ -34,6 +34,7 @@ jobs:
           test "$(find dist -maxdepth 1 -name '*.ko' | wc -l)" = 0
           mkdir -p "$RUNNER_TEMP/portable"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
+          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/PFS3.so"
           test "$(find "$RUNNER_TEMP/portable" -type f | wc -l)" = 2
           bash tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Filesystems/PFS3.so"
       - name: Qualify native source-first RUN
@@ -63,11 +64,15 @@ jobs:
           bash tests/independent-image.sh "$work/tools" "$work/files/boot" "$work/pfs.img"
           git clone -q https://github.com/Infiltrator-Projects/Libraries "$work/common"
           git -C "$work/common" checkout -q d86d4861c71677421f9e2ce2eb9899d02f3164ed
+          core=native/filesystems/pfs3/core
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/common/include" -I"$core" \
+            tests/test_pfs3_reader_v2.c "$core/pfs3_core.c" "$core/pfs3_reader_v2.c" -o "$work/reader"
+          "$work/reader"
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/common/include" tests/test_namespace_media.c -ldl -o "$work/read"
           for profile in portable root; do
             bash tests/packaged-media.sh "$work/read" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so" "$work/pfs.img" "$work/files"
           done
-      - name: Verify new PFS1 media through both packaged formatters
+      - name: Verify new PFS1 and PFS2 media through both packaged formatters
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/pfs-test"

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Offline PFS1 direct-index metadata. Accept only the closed geometry
+ * Offline PFS1/PFS2 direct-index metadata. Accept only the closed geometry
  * produced by format_impl. Never infer free sectors from missing owners. */
 #include <infiltratr/filesystem_block_map_v2.h>
 enum { B=512, FILE_MAX=32, RUN_MAX=78, ROOT_MAX=8192, FIRST_FILE=6, EXTRA=38 };

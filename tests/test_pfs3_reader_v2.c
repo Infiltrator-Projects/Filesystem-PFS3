@@ -25,6 +25,11 @@ static void be32(unsigned off,uint32_t value)
 static int read_media(void *ctx,uint64_t pos,void *dst,uint32_t n)
 {
     (void)ctx;
+    /* Sparse backing for the first data sector above a 32-bit file offset. */
+    if(pos==(UINT64_C(1)<<32)+20u*SECTOR && n==SECTOR) {
+        memset(dst,0x9d,n);
+        return 0;
+    }
     if(!n || pos%SECTOR || n%SECTOR || n>SECTOR ||
        pos>MEDIA || n>MEDIA-pos)return -1;
     memcpy(dst,disk+(size_t)pos,n);
@@ -211,6 +216,36 @@ int main(void)
     be32(6u*SECTOR+16u+6u*12u+4u,20u);
     CHECK(ifs_pfs3_v2_reader_validate(&host)==IFS_FS_OK);
     CHECK(memcmp(disk,before,MEDIA)==0);
+    /* A 48-bit PFS2 length in the packed directory extension. This uses
+     * the same low word as the original 4 KiB fixture. */
+    {
+        const unsigned root=2u*SECTOR;
+        const unsigned e=8u*SECTOR+IFS_PFS3_DIRBLOCK_HEADER_BYTES;
+        const uint64_t boundary=UINT64_C(1)<<32;
+        const uint32_t mode=IFS_PFS3_MODE_HARDDISK|IFS_PFS3_MODE_SPLITTED_ANODES|
+            IFS_PFS3_MODE_SIZEFIELD|IFS_PFS3_MODE_DIR_EXTENSION;
+        disk[e]=34u;
+        be16(e+30u,1u);
+        be16(e+32u,1u<<IFS_PFS3_EXTRA_FILE_SIZE_HIGH_WORD);
+        disk[e+34u]=0u;
+        be32(root+4u,mode|IFS_PFS3_MODE_LARGEFILE);
+        CHECK(ifs_pfs3_v2_reader_validate(&host)==IFS_FS_CORRUPT);
+        host.volume_bytes=boundary+MEDIA;
+        be32(root+84u,(uint32_t)(host.volume_bytes/SECTOR));
+        CHECK(ifs_pfs3_v2_reader_stat(&host,"/kernel.img",&entry)==IFS_FS_OK);
+        CHECK(entry.size_bytes==boundary+FILE_BYTES);
+        /* The old eight-sector chain is too short, even for a prefix read. */
+        CHECK(ifs_pfs3_v2_reader_read(&host,"/kernel.img",0u,out,1u)==IFS_FS_CORRUPT);
+        be32(6u*SECTOR+16u+6u*12u,(uint32_t)((boundary+FILE_BYTES)/SECTOR));
+        CHECK(ifs_pfs3_v2_reader_read(&host,"/kernel.img",boundary,out,SECTOR)==IFS_FS_OK);
+        for(unsigned k=0;k<SECTOR;++k)CHECK(out[k]==0x9d);
+        CHECK(ifs_pfs3_v2_reader_read(&host,"/kernel.img",boundary+FILE_BYTES,out,1u)==IFS_FS_INVALID);
+        be32(root+4u,mode);
+        CHECK(ifs_pfs3_v2_reader_validate(&host)==IFS_FS_CORRUPT);
+        be32(root+4u,mode|IFS_PFS3_MODE_LARGEFILE);
+        be32(root,IFS_PFS3_DISK_PFS1);
+        CHECK(ifs_pfs3_v2_reader_validate(&host)==IFS_FS_CORRUPT);
+    }
     puts("PFS3_DIRECT_INDEX_REAL_COMMON_V2_NAMESPACE_PASS");
     return 0;
 }

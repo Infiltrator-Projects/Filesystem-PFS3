@@ -2,7 +2,7 @@
  * Portable read-only PFS3 direct-index/anode/directory/file decoder.
  * This is the same canonical on-disk core used by the hosted provider;
  * Linux VFS, FUSE, host paths and writable I/O are not involved.
- * Superindexes, large files, symbolic links and hard links fail closed.
+ * Superindexes, symbolic links and hard links fail closed.
  */
 #include "pfs3_core.h"
 #include <infiltratr/filesystem_module_v2.h>
@@ -21,7 +21,7 @@ typedef struct {
 } Reader;
 typedef struct {
     uint32_t anode;
-    uint32_t bytes;
+    uint64_t bytes;
     int type;
     uint8_t name_length;
     char name[IFS_PFS3_MAX_FILENAME_SIZE+1u];
@@ -87,9 +87,12 @@ static int start(const IfsFsHostRuntimeV2 *host,Reader *r)
     int rc=ifs_pfs3_v2_read_root(host,root,&r->root,&r->sector_bytes,&r->media_sectors);
     if (rc) return rc;
     if (!(r->root.options&IFS_PFS3_MODE_HARDDISK) ||
-        r->root.options&(IFS_PFS3_MODE_SUPERINDEX|
-                         IFS_PFS3_MODE_LARGEFILE))
+        (r->root.options&IFS_PFS3_MODE_SUPERINDEX))
         return IFS_FS_UNSUPPORTED;
+    if ((r->root.options&IFS_PFS3_MODE_LARGEFILE) &&
+        (r->root.disk_type!=IFS_PFS3_DISK_PFS2 ||
+         !(r->root.options&IFS_PFS3_MODE_DIR_EXTENSION)))
+        return IFS_FS_CORRUPT;
     r->reserved_sectors=r->root.reserved_block_size/r->sector_bytes;
     if (!r->reserved_sectors)return IFS_FS_CORRUPT;
     r->max_name=IFS_PFS3_DEFAULT_FILENAME_SIZE;
@@ -199,6 +202,16 @@ static int lookup(const Reader *r,uint32_t directory,
                         !=IFS_PFS3_DIRENTRY_OK ||
                    !e.record_bytes || e.name_length>r->max_name ||
                    e.anode<6u)return IFS_FS_CORRUPT;
+                /* PFS2 stores bits 32..47 in a packed optional word. */
+                uint16_t high=0u;
+                if(e.extra_flags&(1u<<IFS_PFS3_EXTRA_FILE_SIZE_HIGH_WORD)) {
+                    if(!(r->root.options&IFS_PFS3_MODE_LARGEFILE) ||
+                       ifs_pfs3_directory_extra_word(block+off,e.record_bytes,
+                           IFS_PFS3_EXTRA_FILE_SIZE_HIGH_WORD,&high))
+                        return IFS_FS_CORRUPT;
+                }
+                uint64_t bytes=((uint64_t)high<<32)|e.file_size_low;
+                if(e.type==-3 && bytes>r->host->volume_bytes)return IFS_FS_CORRUPT;
                 const char *disk=(const char *)(block+off+
                                   IFS_PFS3_DIRENTRY_NAME_OFFSET);
                 /* Validation-only traversal accepts names outside the
@@ -210,7 +223,7 @@ static int lookup(const Reader *r,uint32_t directory,
                     File *destination=&matched;
                     if(name && have_match)return IFS_FS_CORRUPT;
                     destination->anode=e.anode;
-                    destination->bytes=e.file_size_low;
+                    destination->bytes=bytes;
                     destination->type=e.type;
                     destination->name_length=e.name_length;
                     memcpy(destination->name,disk,e.name_length);

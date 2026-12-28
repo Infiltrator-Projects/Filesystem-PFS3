@@ -57,8 +57,12 @@ static int read_generation(Medium *m)
     unsigned rootbytes=m->cluster*FMT_RESERVED;
     int rc=ifs_fs_host_read_bytes_v2(h,0,boot,B);if(rc)return rc;
     rc=ifs_fs_host_read_bytes_v2(h,2*B,r,rootbytes);if(rc)return rc;
-    if(word32(boot)!=IFS_PFS3_DISK_PFS1||word32(r)!=IFS_PFS3_DISK_PFS1||
-       word32(r+4)!=0x77fu||!word32(r+8)||word16(r+18)!=0xf0||!r[20]||r[20]>31||
+    /* Reject mixed identifiers and modes before entering a write transaction. */
+    uint32_t kind=word32(r),options=word32(r+4);
+    if(word32(boot)!=IFS_PFS3_DISK_PFS1||
+       !((kind==IFS_PFS3_DISK_PFS1&&options==0x77fu)||
+         (kind==IFS_PFS3_DISK_PFS2&&options==(0x77fu|IFS_PFS3_MODE_LARGEFILE)))||
+       !word32(r+8)||word16(r+18)!=0xf0||!r[20]||r[20]>31||
        word32(r+52)!=m->base-1||word32(r+56)!=2||
        word32(r+60)!=m->reserved-m->cluster-m->width||word16(r+64)!=FMT_RESERVED||
        word16(r+66)!=2*m->cluster||word32(r+72)!=(m->total-m->base)/20||

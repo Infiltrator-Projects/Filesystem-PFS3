@@ -13,11 +13,11 @@
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
 
-> **Provider format boundary.** PFS1 and PFS2 disk-type identifiers within Professional File System 3 remain native modes of this single provider; these labels do not mean separate PFS1/PFS2 historical product implementations. Current native classifier recognises both disk types, while the formatter only accepts the PFS1 disk type. Extended-mode restrictions below remain applicable.
+> **Provider format boundary.** PFS1 and PFS2 disk-type identifiers within Professional File System 3 remain native modes of this single provider; these labels do not mean separate PFS1/PFS2 historical product implementations. The formatter accepts both disk types. PFS2 uses a PFS1 boot block and a PFS2 root with MODE_LARGEFILE, matching the original PFS3aio formatter. Extended-mode restrictions below remain applicable.
 
 ## 1. Purpose and format scope
 
-Amiga Professional File System PFS3, direct-index reader and offline PFS1 writer. This repository owns the format-specific implementation of `PFS3.so` for InfiltratorOS.
+Amiga Professional File System PFS3, direct-index reader and offline PFS1/PFS2 writer. This repository owns the format-specific implementation of `PFS3.so` for InfiltratorOS.
 
 ## 2. On-disk architecture and invariants
 
@@ -29,11 +29,11 @@ Boot and the operating system use one standalone Common V2 ELF. The module expos
 
 ## 4. Integrity, mutation, allocation and recovery
 
-A writable session requires a durable exclusive Common V2 host and the native PFS1 geometry emitted by the formatter. This profile supports ordinary files in one root directory, up to 32 file heads and 46 additional extent records within one anode block. Directory space can impose a lower limit. The existing direct-index reader also handles other supported read-only media.
+A writable session requires a durable exclusive Common V2 host and the direct-index PFS1 or PFS2 geometry emitted by the formatter. This profile supports ordinary files in one root directory, up to 32 file heads and 46 additional extent records within one anode block. Directory space can impose a lower limit. The existing direct-index reader also handles other supported read-only media.
 
 Before accepting mutations, the driver checks the root, extension, deletion directories, allocation maps, anode chains and directory ownership. Relocation copies to unclaimed sectors and verifies the bytes. Two disjoint sets of normal PFS metadata slots allow the next tree to reach durable storage before publishing the new root. While the root is switching, the reserved bitmap protects both generations. Recovery validates every reference and reconciles the union bitmap against the active root. Unrecognised geometry and ambiguous allocation fail closed.
 
-The protocol assumes reliable flushes and atomic sector writes. It does not guarantee recovery from a torn physical root sector. PFS2 writes, subdirectory changes, links, active deletion directories, superindexes, large-file layouts and arbitrary third-party PFS1 mutations are outside this writer. Original Amiga hardware and emulator interoperability remain unverified.
+The protocol assumes reliable flushes and atomic sector writes. It does not guarantee recovery from a torn physical root sector. Subdirectory changes, links, active deletion directories, superindexes, files with nonzero high size words and arbitrary third-party media mutations are outside this writer. Original Amiga hardware and emulator interoperability remain unverified.
 
 ## 5. Build, installation and release
 
