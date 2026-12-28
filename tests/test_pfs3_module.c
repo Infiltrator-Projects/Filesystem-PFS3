@@ -56,8 +56,7 @@ int main(void){
         (const IfsFsCoreOpsV2 *)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *ops=
         (const IfsFsVolumeOpsV2 *)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
-    CHECK(core && core->header.capabilities==(IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|
-          IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_WRITE|IFS_FS_CORE_CREATE));
+    CHECK(core && core->header.capabilities==(IFS_FS_CORE_ALL));
     CHECK(core->probe && core->mount && core->unmount && core->write && core->create);
     CHECK(ops && ops->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_SYNC) &&
           ops->check && ops->sync &&
