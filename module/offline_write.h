@@ -127,6 +127,25 @@ static int below(Medium *m,unsigned parent,unsigned ancestor)
     }
     return 0;
 }
+static int rebuild_leaf(Medium *,unsigned,const Span *,unsigned,uint64_t);
+/* Leave room for the native zero terminator in every DB. Keep the
+ * directory's head anode stable while appending to its last page. */
+static int append_entry(Medium *m,unsigned parent,unsigned len,unsigned *pos)
+{
+    unsigned *end=&m->end[parent-TOP_DIR];
+    if(*end%FMT_RESERVED+len>=FMT_RESERVED){
+        if(m->pages==OVERFLOW)return IFS_FS_NO_SPACE;
+        unsigned last=*end/FMT_RESERVED;
+        m->previous[m->pages]=last?NODE_COUNT-last:parent;
+        unsigned page=++m->pages;
+        uint8_t *db=page_data(m,page);
+        memset(db,0,FMT_RESERVED);
+        fmt16(db,0x4442);fmt32(db+12,parent);
+        *end=page*FMT_RESERVED+20;
+    }
+    *pos=*end;*end+=len;
+    return IFS_FS_OK;
+}
 static int pfs_new(void *handle,const char *path,uint32_t type)
 {
     if(type!=IFS_FS_ENTRY_FILE&&type!=IFS_FS_ENTRY_DIRECTORY)return IFS_FS_UNSUPPORTED;
@@ -135,15 +154,17 @@ static int pfs_new(void *handle,const char *path,uint32_t type)
     if(rc)return unpin(s,m,rc);
     Target t;rc=find_path(m,path,&t);if(rc)return unpin(s,m,rc);
     if(t.index>=0)return unpin(s,m,IFS_FS_EXISTS);
-    unsigned n=t.n,len=entry_length(n),pos=m->end[t.parent-TOP_DIR];
-    if(m->files>=FILE_MAX||pos+len>=FMT_RESERVED)return unpin(s,m,IFS_FS_NO_SPACE);
+    unsigned n=t.n,len=entry_length(n),pos;
+    if(m->files>=FILE_MAX)return unpin(s,m,IFS_FS_NO_SPACE);
     unsigned node=FIRST_FILE;
     while(node<EXTRA&&object_index(m,node)>=0)node++;
     if(node>=EXTRA)return unpin(s,m,IFS_FS_NO_SPACE);
     Medium *next=duplicate(m);if(!next)return unpin(s,m,IFS_FS_NO_MEMORY);
+    rc=append_entry(next,t.parent,len,&pos);
+    if(rc){discard_memory(m->host,next);return unpin(s,m,rc);}
     unsigned is_dir=type==IFS_FS_ENTRY_DIRECTORY;
     next->file[next->files++]=(Regular){node,pos,m->runs_used,0,t.parent,is_dir,0};
-    uint8_t *d=folder(next,t.parent)+pos;
+    uint8_t *d=entry_at(next,t.parent,pos);
     const char *name=t.name;
     memset(d,0,len+1);d[0]=(uint8_t)len;d[1]=is_dir?2:0xfd;
     fmt32(d+2,node);d[17]=(uint8_t)n;memcpy(d+18,name,n);
@@ -160,8 +181,11 @@ static int pfs_new(void *handle,const char *path,uint32_t type)
         uint8_t *db=folder(next,node);
         memset(db,0,FMT_RESERVED);
         fmt16(db,0x4442);fmt32(db+12,node);
-    }else fmt32(an(next,node)+4,UINT32_MAX);
-    return unpin(s,m,submit(s,m,next));
+    }
+    rc=rebuild_leaf(next,FILE_MAX,NULL,0,0);
+    if(rc)discard_memory(m->host,next);
+    else rc=submit(s,m,next);
+    return unpin(s,m,rc);
 }
 /* File heads retain stable split-anode ids. Only continuation nodes
  * change when rebuilding the direct index, keeping every live head unique. */
@@ -174,10 +198,10 @@ static int rebuild_leaf(Medium *m,unsigned change,const Span *replacement,unsign
         const Span *spans=i==change?replacement:m->runs+f->first;
         unsigned count=i==change?nr:f->number,id=f->node;
         if(f->is_dir)continue; /* retarget() publishes the DB pointer */
-        if(i==change)fmt32(folder(m,f->parent)+f->pos+6,(uint32_t)size);
+        if(i==change)fmt32(entry_at(m,f->parent,f->pos)+6,(uint32_t)size);
         if(!count)fmt32(an(m,id)+4,UINT32_MAX);
         for(unsigned j=0;j<count;j++){
-            if(id>=84)return IFS_FS_NO_SPACE;
+            if(id>=NODE_COUNT-m->pages)return IFS_FS_NO_SPACE;
             uint8_t *p=an(m,id);
             fmt32(p,spans[j].n);fmt32(p+4,spans[j].key);
             if(j+1<count){id=extra++;fmt32(p+8,id);}
@@ -266,7 +290,7 @@ static int pfs_write_range(void *handle,const char *path,uint64_t at,const void 
 static int pack_objects(Medium *m,Medium *next,unsigned change,const Target *to)
 {
     memset(directory(next)+20,0,FMT_RESERVED-20);
-    next->end[0]=20;
+    next->end[0]=20;next->pages=0;
     for(unsigned i=0;i<m->files;i++)if(m->file[i].is_dir){
         unsigned node=m->file[i].node;
         memset(folder(next,node)+20,0,FMT_RESERVED-20);
@@ -283,18 +307,18 @@ static int pack_objects(Medium *m,Medium *next,unsigned change,const Target *to)
             }
             continue;
         }
-        const uint8_t *old=folder(m,f->parent)+f->pos;
+        const uint8_t *old=entry_at(m,f->parent,f->pos);
         unsigned parent=i==change?to->parent:f->parent;
         const char *name=i==change?to->name:(const char *)old+18;
         unsigned len=i==change?to->n:old[17],span=entry_length(len);
-        unsigned *end=&next->end[parent-TOP_DIR];
-        if(*end+span>=FMT_RESERVED)return IFS_FS_NO_SPACE;
+        unsigned pos;
+        int rc=append_entry(next,parent,span,&pos);if(rc)return rc;
         Regular *out=next->file+next->files++;
-        *out=*f;out->parent=parent;out->pos=*end;
-        uint8_t *entry=folder(next,parent)+*end;
+        *out=*f;out->parent=parent;out->pos=pos;
+        uint8_t *entry=entry_at(next,parent,pos);
         memcpy(entry,old,18);
         entry[0]=(uint8_t)span;entry[17]=(uint8_t)len;
-        memcpy(entry+18,name,len);*end+=span;
+        memcpy(entry+18,name,len);
     }
     return rebuild_leaf(next,FILE_MAX,NULL,0,0);
 }

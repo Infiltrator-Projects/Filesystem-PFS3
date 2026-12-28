@@ -34,8 +34,8 @@ static int open_medium(const IfsFsHostRuntimeV2 *h,int mode,Medium **out)
     unsigned maps=(total-base+FMT_BITS-1)/FMT_BITS,indices=(maps+FMT_POINTERS-1)/FMT_POINTERS;
     unsigned width=maps+indices+6;
     if(cluster*FMT_RESERVED>ROOT_MAX||indices>FMT_MAX_INDEX||base>=total||
-       cluster+2*(width+FILE_MAX)>reserved||cluster+2*(width+FILE_MAX)>(B-12)*8)return IFS_FS_UNSUPPORTED;
-    Medium *m=h->allocate(h->context,sizeof(*m)+(width+FILE_MAX)*FMT_RESERVED);
+       cluster+2*(width+FILE_MAX+OVERFLOW)>reserved||cluster+2*(width+FILE_MAX+OVERFLOW)>(B-12)*8)return IFS_FS_UNSUPPORTED;
+    Medium *m=h->allocate(h->context,sizeof(*m)+(width+FILE_MAX+OVERFLOW)*FMT_RESERVED);
     if(!m)return IFS_FS_NO_MEMORY;
     memset(m,0,sizeof(*m));m->host=h;m->total=total;m->reserved=reserved;
     m->base=base;m->cluster=cluster;m->maps=maps;m->indices=indices;m->width=width;
@@ -50,7 +50,7 @@ static int open_medium(const IfsFsHostRuntimeV2 *h,int mode,Medium **out)
     if(rc)discard_memory(h,m);else *out=m;
     return rc;
 }
-static size_t image_size(const Medium *m){return sizeof(*m)+(m->width+FILE_MAX)*FMT_RESERVED;}
+static size_t image_size(const Medium *m){return sizeof(*m)+(m->width+FILE_MAX+OVERFLOW)*FMT_RESERVED;}
 static Medium *duplicate(const Medium *m)
 {
     Medium *n=m->host->allocate(m->host->context,image_size(m));
@@ -62,15 +62,27 @@ static void retarget(Medium *m)
     unsigned ib=ib_slot(m);uint8_t *r=m->root;
     m->bank^=1;m->stamp++;
     m->folders=0;
+    fmt32(an(m,TOP_DIR)+8,0);
     for(unsigned i=0;i<m->files;i++)if(m->file[i].is_dir){
         const Regular *f=m->file+i;
         uint8_t *db=folder(m,f->node);
         fmt32(db+4,m->stamp);fmt32(db+16,f->parent);
         fmt32(an(m,f->node),1);
         fmt32(an(m,f->node)+4,child_sector(m,f->node));
+        fmt32(an(m,f->node)+8,0);
         m->folders++;
     }
-    fmt32(r+60,m->reserved-m->cluster-m->width-m->folders);
+    /* A move may have changed the parent of the entire chain. Rebind
+     * every continuation to the new bank before publishing any link. */
+    for(unsigned p=1;p<=m->pages;p++){
+        uint8_t *db=page_data(m,p),*ptr=an(m,NODE_COUNT-p);
+        unsigned owner=word32(db+12);
+        fmt32(db+4,m->stamp);fmt32(db+16,word32(folder(m,owner)+16));
+        fmt32(ptr,1);fmt32(ptr+4,page_sector(m,p));fmt32(ptr+8,0);
+    }
+    for(unsigned p=1;p<=m->pages;p++)
+        fmt32(an(m,m->previous[p-1])+8,NODE_COUNT-p);
+    fmt32(r+60,m->reserved-m->cluster-m->width-m->folders-m->pages);
     fmt32(r+8,m->stamp);fmt32(r+68,m->free);
     fmt32(r+88,sector(m,0));fmt32(r+116,sector(m,ib));
     fmt32(m->meta+8,m->stamp);fmt32(m->meta+44,m->cluster+(1+m->bank)*m->width-1);
@@ -92,6 +104,10 @@ static int commit_pfs(Medium *m)
     for(unsigned i=0;i<m->files;i++)if(m->file[i].is_dir){
         unsigned node=m->file[i].node;
         rc=write_verified(m,child_sector(m,node),folder(m,node),FMT_RESERVED);
+        if(rc)return rc;
+    }
+    for(unsigned p=1;p<=m->pages;p++){
+        rc=write_verified(m,page_sector(m,p),page_data(m,p),FMT_RESERVED);
         if(rc)return rc;
     }
     rc=write_verified(m,sector(m,0),m->meta,m->width*FMT_RESERVED);if(rc)return rc;

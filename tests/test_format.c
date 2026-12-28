@@ -274,6 +274,74 @@ int main(int argc,char **argv)
     CHECK(vol->check(mount,0,&errors)==IFS_FS_OK&&!errors);
     CHECK(core->unmount(mount)==IFS_FS_OK);
     printf("PFS%u sector=%u nested directories, cross-parent moves, allocation and recovery PASS\n",variant,m.sector);
+    /* Each 107-byte name occupies a 128-byte native directory entry.
+     * Add two DBs at the root and one in the nested directory. */
+    {
+        char paths[27][120],moved_path[120];
+        CHECK(!core->mount(&h,&mount,&info));
+        for(unsigned i=0;i<27;i++){
+            unsigned prefix=i<18?1u:12u;
+            memcpy(paths[i],i<18?"/":"/BOOT/TOOLS/",prefix);
+            char *p=paths[i]+prefix;
+            memset(p,'x',107);p[107]=0;
+            p[0]=(char)('A'+i/26);p[1]=(char)('A'+i%26);
+            CHECK(!core->create(mount,paths[i],IFS_FS_ENTRY_FILE));
+        }
+        before=m.writes;
+        CHECK(core->create(mount,"/FULL",IFS_FS_ENTRY_FILE)==IFS_FS_NO_SPACE);
+        CHECK(core->create(mount,paths[26],IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS&&m.writes==before);
+        CHECK(!core->write(mount,paths[17],0,payload,sizeof payload));
+        CHECK(!core->write(mount,paths[26],0,payload,sizeof payload));
+        CHECK(!vol->check(mount,0,&errors)&&!errors);
+        CHECK(!core->unmount(mount));
+        CHECK(!core->mount(&ro,&mount,&info));
+        CHECK(!core->directory_entry(mount,"/",20,&entry)&&!strcmp(entry.name,paths[17]+1));
+        CHECK(core->directory_entry(mount,"/",21,&entry)==IFS_FS_END);
+        CHECK(!core->directory_entry(mount,"/boot/tools",9,&entry)&&!strcmp(entry.name,paths[26]+12));
+        CHECK(!core->read(mount,paths[17],0,actual,sizeof actual)&&!memcmp(payload,actual,sizeof actual));
+        CHECK(!core->unmount(mount));
+        CHECK(pread(m.fd,root,512,1024)==512&&word(root+60)==free_reserved-5);
+        CHECK(pread(m.fd,ib,1024,(off_t)word(root+116)*512)==1024);
+        off_t abase=(off_t)word(ib+12)*512;
+        CHECK(pread(m.fd,ab,1024,abase)==1024);
+        unsigned id=word(ab+16+12*5+8);
+        CHECK(id>=80&&id<84&&word(ab+16+12*id)==1);
+        CHECK(pread(m.fd,db,1024,(off_t)word(ab+16+12*id+4)*512)==1024);
+        CHECK(word(db)==0x44420000&&word(db+12)==5&&!word(db+16));
+        /* A loop must fail before any copy or attempted repair. */
+        off_t link_at=abase+16+12*id+8;
+        CHECK(pwrite(m.fd,ab+16+12*5+8,4,link_at)==4);
+        before=m.writes;
+        CHECK(core->mount(&h,&mount,&info)==IFS_FS_CORRUPT&&!mount&&m.writes==before);
+        CHECK(pwrite(m.fd,ab+16+12*id+8,4,link_at)==4);
+        CHECK(!core->mount(&h,&mount,&info));
+        memcpy(moved_path,"/Export/",8);memcpy(moved_path+8,paths[26]+12,108);
+        for(unsigned trial=2;trial<=3;trial++){
+            m.fail_flush=trial;
+            CHECK(core->rename(mount,"/Boot/Tools","/Export")==IFS_FS_IO_ERROR);
+            CHECK(!m.fail_flush&&!core->unmount(mount));
+            CHECK(!core->mount(&h,&mount,&info));
+            uint64_t fixed=0;
+            CHECK(!d->recover(mount,0,&fixed)&&fixed==1);
+            CHECK(!d->recover(mount,0,&fixed)&&!fixed);
+            CHECK(!core->read(mount,trial==2?paths[26]:moved_path,0,actual,sizeof actual));
+            CHECK(!memcmp(payload,actual,sizeof actual));
+            CHECK(core->stat(mount,trial==2?moved_path:paths[26],&entry)==IFS_FS_NOT_FOUND);
+        }
+        CHECK(!d->plan(mount,"/Export",10,&plan));
+        CHECK(!d->execute(mount,plan,&moved)&&!d->verify(mount,plan));
+        d->release_plan(mount,plan);
+        CHECK(!core->rename(mount,"/Export","/Boot/TOOLS"));
+        CHECK(!core->read(mount,paths[26],0,actual,sizeof actual)&&!memcmp(payload,actual,sizeof actual));
+        for(unsigned i=0;i<27;i++)CHECK(!core->remove(mount,paths[i]));
+        CHECK(!vol->check(mount,0,&errors)&&!errors);
+        CHECK(!core->unmount(mount));
+        CHECK(pread(m.fd,root,512,1024)==512&&word(root+60)==free_reserved-2);
+        CHECK(!core->mount(&ro,&mount,&info));
+        CHECK(!core->read(mount,"/BOOT/TOOLS/NESTED",0,actual,sizeof actual));
+        CHECK(!memcmp(payload,actual,sizeof actual)&&!core->unmount(mount));
+        printf("PFS%u sector=%u chained directories, cycle detection, replay and reclamation PASS\n",variant,m.sector);
+    }
     /* Deliberately free one owned sector. Refuse a writable mount and
      * prove that rejecting broken ownership does not issue a repair. */
     CHECK(pread(m.fd,root,sizeof(root),1024)==(ssize_t)sizeof(root));

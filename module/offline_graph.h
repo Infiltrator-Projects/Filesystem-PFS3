@@ -6,13 +6,20 @@ static void reserved_map(Medium *m,uint8_t *p,int both)
 {
     memset(p,0,m->reserved/8);
     unsigned start=m->cluster+2*m->width;
+    /* 1 protects both current generations. Modes 2 and 3 are legacy
+     * interrupted generations with core-only and child-only banks. */
+    unsigned limit=start+2*FILE_MAX+(both==1?2*OVERFLOW:0);
     for(unsigned i=m->cluster;i<m->reserved;i++){
         if(i<start){
             if(!both&&((i-m->cluster)/m->width)!=m->bank)fmt_set(p,i);
-        }else if(both!=1||i>=start+2*FILE_MAX)fmt_set(p,i);
+        }else if(!both||both==2||i>=limit)fmt_set(p,i);
     }
     /* During publication reserve both sets of child work slots. The
      * committed map holds only the actual DB blocks of the live tree. */
+    if(!both)for(unsigned i=1;i<=m->pages;i++){
+        unsigned slot=(page_sector(m,i)-2)/2;
+        p[slot/8]&=(uint8_t)~(128u>>(slot%8));
+    }
     if(!both)for(unsigned i=0;i<m->files;i++)if(m->file[i].is_dir){
         unsigned slot=(child_sector(m,m->file[i].node)-2)/2;
         p[slot/8]&=(uint8_t)~(128u>>(slot%8));
@@ -45,7 +52,7 @@ static int verify_graph(Medium *m,int load_children)
     if(!header_ok(index,0x4942,0,m)||word32(index+12)!=sector(m,ib+1)||
        !zeros(index+16,FMT_RESERVED-16)||!header_ok(ab,0x4142,0,m)||word32(ab+12)||
        !header_ok(db,0x4442,0,m)||word32(db+12)!=5||word32(db+16)||
-       word32(an(m,5))!=1||word32(an(m,5)+4)!=sector(m,ib+2)||word32(an(m,5)+8))
+       word32(an(m,5))!=1||word32(an(m,5)+4)!=sector(m,ib+2))
         return IFS_FS_CORRUPT;
     for(unsigned i=0;i<5;i++){
         uint8_t *p=an(m,i);
@@ -58,7 +65,7 @@ static int verify_graph(Medium *m,int load_children)
             return IFS_FS_UNSUPPORTED;
     }
     int rc=census(m,load_children);if(rc)return rc;
-    if(word32(r+60)!=m->reserved-m->cluster-m->width-m->folders)return IFS_FS_CORRUPT;
+    if(word32(r+60)!=m->reserved-m->cluster-m->width-m->folders-m->pages)return IFS_FS_CORRUPT;
     return reconcile(m);
 }
 static int read_generation(Medium *m)
@@ -92,10 +99,13 @@ static int read_generation(Medium *m)
     if(m->interrupted){
         reserved_map(m,expected,1);
         if(memcmp(r+524,expected,m->reserved/8)){
-            /* The original flat writer reserved the two core banks alone. */
-            if(m->folders)return IFS_FS_CORRUPT;
-            reserved_map(m,expected,2);
-            if(memcmp(r+524,expected,m->reserved/8))return IFS_FS_CORRUPT;
+            if(m->pages)return IFS_FS_CORRUPT;
+            reserved_map(m,expected,3);
+            if(memcmp(r+524,expected,m->reserved/8)){
+                if(m->folders)return IFS_FS_CORRUPT;
+                reserved_map(m,expected,2);
+                if(memcmp(r+524,expected,m->reserved/8))return IFS_FS_CORRUPT;
+            }
         }
     }
     return IFS_FS_OK;
