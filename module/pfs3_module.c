@@ -4,6 +4,7 @@
  * On-disk metadata and file reads share the native hosted and firmware core.
  * Only validated, exclusive direct-index PFS1/PFS2 images accept writes.
  */
+#include <infiltratr/filesystem_partition_provider_v2.h>
 #include <infiltratr/filesystem_module_v2.h>
 #include <infiltratr/filesystem_format_choices_v2.h>
 #include <infiltratr/filesystem_ro_sessions_v2.h>
@@ -546,9 +547,10 @@ static const IfsFsGroupHeaderV2 *query(
 }
 __attribute__((used,retain,section(".ifsmeta")))
 static const char identity[]="IFS-MODULE:pfs3:common2";
-static const IfsFsModuleApiV2 api={
+static const IfsPartitionModuleV2 api = {
+    {
     .abi_version=IFS_FS_COMMON_ABI_V2,
-    .structure_bytes=sizeof(IfsFsModuleApiV2),
+    .structure_bytes=sizeof(IfsPartitionModuleV2),
     .format_id="pfs3",
     .runtime_profiles=(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
     .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|
@@ -558,6 +560,8 @@ static const IfsFsModuleApiV2 api={
                 |IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)
                 ,
     .query_group=query
+},
+    IFS_PARTITION_PROVIDER_V2
 };
 __attribute__((visibility("default")))
-const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void) {return &api;}
+const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void) {return &api.base;}
