@@ -4,7 +4,7 @@
  * On-disk metadata and file reads share the native hosted and firmware core.
  * Only validated, exclusive direct-index PFS1/PFS2 images accept writes.
  */
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include <infiltratr/filesystem_module_v2.h>
 #include <infiltratr/filesystem_format_choices_v2.h>
 #include <infiltratr/filesystem_ro_sessions_v2.h>
