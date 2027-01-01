@@ -92,6 +92,6 @@ if(BUILD_TESTING)
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_v2_exports.sh"
       "$<TARGET_FILE:pfs3-driver>")
 endif()
-install(TARGETS pfs3-driver LIBRARY DESTINATION /System/Filesystems)
+install(TARGETS pfs3-driver LIBRARY DESTINATION /System/Libraries/Filesystems)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/PFS3.pdf"
-  DESTINATION /System/Resources/Documentation RENAME Filesystem-PFS3.pdf)
+  DESTINATION /System/Resources/Manuals/Filesystems RENAME "PFS3.pdf")

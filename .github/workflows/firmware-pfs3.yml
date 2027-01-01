@@ -39,7 +39,7 @@ jobs:
           ctest --test-dir build -N | grep -F 'pfs3-real-direct-index-v2-reader'
           ctest --test-dir build -N | grep -F 'pfs3-v2-multivolume-probe-mount'
           DESTDIR="$RUNNER_TEMP/installed" cmake --install build
-          module="$RUNNER_TEMP/installed/System/Filesystems/PFS3.so"
+          module="$RUNNER_TEMP/installed/System/Libraries/Filesystems/PFS3.so"
           test -s "$module"
           bash tests/check-single-driver.sh "$module"
           cp -- "$module" "$RUNNER_TEMP/actual.elf"

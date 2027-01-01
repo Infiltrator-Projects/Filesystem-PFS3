@@ -23,9 +23,9 @@ jobs:
           trap 'rm -rf "$stage"' EXIT
           DESTDIR="$stage" cmake --install build
           test "$(find "$stage" -type f | wc -l)" -eq 2
-          cmp build/PFS3.so "$stage/System/Filesystems/PFS3.so"
-          bash tests/check_v2_exports.sh "$stage/System/Filesystems/PFS3.so"
-          test -s "$stage/System/Resources/Documentation/Filesystem-PFS3.pdf"
+          cmp build/PFS3.so "$stage/System/Libraries/Filesystems/PFS3.so"
+          bash tests/check_v2_exports.sh "$stage/System/Libraries/Filesystems/PFS3.so"
+          test -s "$stage/System/Resources/Manuals/Filesystems/PFS3.pdf"
           test "$(find "$stage" -name '*.ko' | wc -l)" -eq 0
       - uses: actions/upload-artifact@v4
         with:

@@ -34,9 +34,9 @@ jobs:
           test "$(find dist -maxdepth 1 -name '*.ko' | wc -l)" = 0
           mkdir -p "$RUNNER_TEMP/portable"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
-          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/PFS3.so"
+          sha256sum "$RUNNER_TEMP/portable/System/Libraries/Filesystems/PFS3.so"
           test "$(find "$RUNNER_TEMP/portable" -type f | wc -l)" = 2
-          bash tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Filesystems/PFS3.so"
+          bash tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Libraries/Filesystems/PFS3.so"
       - name: Qualify native source-first RUN
         run: |
           set -euo pipefail
@@ -48,13 +48,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/root"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/root"
           test "$(find "$RUNNER_TEMP/root" -type f | wc -l)" = 2
-          bash tests/check_v2_exports.sh "$RUNNER_TEMP/root/System/Filesystems/PFS3.so"
+          bash tests/check_v2_exports.sh "$RUNNER_TEMP/root/System/Libraries/Filesystems/PFS3.so"
           test "$(find "$RUNNER_TEMP/root" -name '*.ko' | wc -l)" = 0
       - name: Validate exact source-owned freestanding reader in both packages
         run: |
           set -euo pipefail
-          bash tests/check-freestanding-v2.sh "$RUNNER_TEMP/portable/System/Filesystems/PFS3.so"
-          bash tests/check-freestanding-v2.sh "$RUNNER_TEMP/root/System/Filesystems/PFS3.so"
+          bash tests/check-freestanding-v2.sh "$RUNNER_TEMP/portable/System/Libraries/Filesystems/PFS3.so"
+          bash tests/check-freestanding-v2.sh "$RUNNER_TEMP/root/System/Libraries/Filesystems/PFS3.so"
       - name: Read independently formatted PFS boot media through both packages
         run: |
           set -euo pipefail
@@ -70,7 +70,7 @@ jobs:
           "$work/reader"
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/common/include" tests/test_namespace_media.c -ldl -o "$work/read"
           for profile in portable root; do
-            bash tests/packaged-media.sh "$work/read" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so" "$work/pfs.img" "$work/files"
+            bash tests/packaged-media.sh "$work/read" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/PFS3.so" "$work/pfs.img" "$work/files"
           done
       - name: Verify new PFS1 and PFS2 media through both packaged formatters
         run: |
@@ -78,8 +78,8 @@ jobs:
           work="$RUNNER_TEMP/pfs-test"
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/common/include" tests/test_format.c -ldl -o "$work/format"
           for profile in portable root; do
-            sh tests/format_media.sh "$work/format" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so"
-            bash tests/verify-export.sh "$work/tools" "$work/format" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so"
+            sh tests/format_media.sh "$work/format" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/PFS3.so"
+            bash tests/verify-export.sh "$work/tools" "$work/format" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/PFS3.so"
           done
       - name: Determine whether the version needs publishing
         id: version
@@ -108,7 +108,7 @@ jobs:
           cc -O2 -std=c11 -Wall -Wextra -Werror -Ilifecycle-headers/include tests/test_lifecycle.c -ldl -o "$RUNNER_TEMP/file-lifecycle"
           for profile in portable root; do
             for sector in 512 4096; do
-              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Filesystems/PFS3.so" pfs3 "$sector"
+              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/PFS3.so" pfs3 "$sector"
             done
           done
       - uses: actions/upload-artifact@v4
