@@ -438,14 +438,32 @@ static const IfsFsDefragOpsV2 defrag_ops={
     .recover=pfs_recover,
     .map=map_path
 };
-static const IfsFsCoreOpsV2 core={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsCoreOpsV2),
-             IFS_FS_GROUP_CORE,0u,IFS_FS_CORE_ALL
+#include "filesystem_identity_v2.h"
+
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    static const uint64_t offsets[] = { 1024u, 2048u, 4096u, 8192u };
+    uint8_t b[4];
+    for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) {
+        int rc = ifs_id_read(h, offsets[i], b, sizeof b);
+        if (rc == IFS_FS_NOT_FOUND) continue;
+        if (rc) return rc;
+        if (ifs_id_be32(b) == 0x50465301u || ifs_id_be32(b) == 0x50465302u) return IFS_FS_OK;
+    }
+    return IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 core={
+    {
+        .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsIdentityCoreV2),
+                 IFS_FS_GROUP_CORE,0u,IFS_FS_CORE_ALL
+        },
+        .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular,
+        .create=pfs_new,.write=pfs_write_range,
+        .probe=probe,.mount=mount_volume,.unmount=unmount_volume,
+        .stat=stat_path,.directory_entry=list_path,.read=read_file
     },
-    .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular,
-    .create=pfs_new,.write=pfs_write_range,
-    .probe=probe,.mount=mount_volume,.unmount=unmount_volume,
-    .stat=stat_path,.directory_entry=list_path,.read=read_file
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
 };
 /* Read the native root record through the same bounded validation used
  * for the namespace. Amiga disk names use single-byte Latin-1 characters;
@@ -538,7 +556,7 @@ static const IfsFsGroupHeaderV2 *query(
 {
     if(minimum>IFS_FS_GROUP_ABI_V2 || maximum<IFS_FS_GROUP_ABI_V2)
         return NULL;
-    if(id==IFS_FS_GROUP_CORE)return &core.header;
+    if(id==IFS_FS_GROUP_CORE)return &core.base.header;
     if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.base.header;
     if(id==IFS_FS_GROUP_VOLUME)return &volume_ops.header;
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
